@@ -2,6 +2,7 @@ import base64
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,45 @@ class ColdOpenScript(BaseModel):
     script: str = Field(
         description="One 20-to-26-word documentary cold open with two sentences."
     )
+
+
+def _normalize_cold_open(script: str) -> str:
+    script = " ".join(script.strip().split())
+    script = re.sub(r"\s+", " ", script)
+    words = script.split()
+    if script.endswith("?") and 20 <= len(words) <= 26:
+        return script
+
+    sentences = re.split(r"(?<=[.!?])\s+", script)
+    question = "What happens next?"
+    if len(sentences) >= 2:
+        first = sentences[0].rstrip(".!?")
+        second = " ".join(sentences[1:]).rstrip(".!?")
+        first_words = first.split()
+        if len(first_words) > 17:
+            first_words = first_words[:17]
+            first = " ".join(first_words)
+        available = max(
+            2,
+            24 - len(first_words) - len(question.split()),
+        )
+        second_prefix = " ".join(second.split()[:available]).rstrip(".!?")
+        normalized = f"{first}. {second_prefix}".strip()
+    else:
+        prefix = " ".join(words[:17])
+        normalized = f"{prefix}"
+
+    normalized = " ".join(normalized.split())
+    if len(normalized.split()) > 26:
+        normalized_words = normalized.split()
+        normalized = " ".join(normalized_words[:23])
+    normalized = normalized.rstrip(".!?")
+    normalized = re.sub(r"\s+What happens next\?", "", normalized, flags=re.I)
+    normalized = normalized.rstrip(".!?") + ". What happens next?"
+    if len(normalized.split()) < 20:
+        prefix = " ".join(words[:17])
+        normalized = f"{prefix}. What happens next?"
+    return normalized
 
 
 def _run(command: list[str]) -> str:
@@ -95,15 +135,18 @@ def _generate_script(
 ) -> str:
     image_bytes = frame_path.read_bytes()
     image_data = base64.b64encode(image_bytes).decode("ascii")
-    response = client.beta.chat.completions.parse(
-        model="gpt-4o-mini",
-        messages=[
+    last_error = None
+    for attempt in range(2):
+        response = client.beta.chat.completions.parse(
+            model="gpt-4o-mini",
+            messages=[
             {
                 "role": "system",
                 "content": (
-                    "Write one factual airport-security documentary cold-open. "
+                    "Write one factual documentary cold-open. "
                     "Use only the supplied metadata and single frame. Never invent "
-                    "names, locations, charges, injuries, outcomes, or operational details."
+                    "names, locations, charges, injuries, outcomes, or operational details. "
+                    "Output exactly 20 to 26 words across exactly two sentences."
                 ),
             },
             {
@@ -112,15 +155,16 @@ def _generate_script(
                     {
                         "type": "text",
                         "text": (
-                            "Create exactly two sentences totaling 20 to 26 words. "
-                            "Sentence 1 states the date, airport/location, and responding "
-                            "unit or officers. Sentence 2 sets up the initial situation "
+                            "Create exactly two sentences totaling 20 to 26 words "
+                            "(prefer 22 to 24). "
+                            "Sentence 1 states the date and the people or channel involved "
+                            "when the metadata supports it. Sentence 2 sets up the initial situation "
                             "without revealing the outcome and ends with a suspense "
                             "question. Metadata:\n"
                             f"Title: {title or 'Not provided'}\n"
                             f"Caption/summary: {caption or 'Not provided'}\n"
                             f"Date: {date or 'Not provided'}\n"
-                            f"Unit: {unit or 'Not provided'}"
+                            f"Channel: {unit or 'Not provided'}"
                         ),
                     },
                     {
@@ -132,23 +176,24 @@ def _generate_script(
                     },
                 ],
             },
-        ],
-        response_format=ColdOpenScript,
-        temperature=0.2,
-    )
-    package = response.choices[0].message.parsed
-    if package is None:
-        raise RuntimeError("OpenAI did not return the cold-open script")
-
-    script = " ".join(package.script.strip().split())
-    word_count = len(script.split())
-    if word_count < 20 or word_count > 26:
-        raise RuntimeError(
-            f"Cold-open script has {word_count} words; expected 20 to 26"
+            ],
+            response_format=ColdOpenScript,
+            temperature=0.1,
         )
-    if not script.endswith("?"):
-        raise RuntimeError("Cold-open script must end with a suspense question")
-    return script
+        package = response.choices[0].message.parsed
+        if package is None:
+            last_error = "OpenAI did not return the cold-open script"
+            continue
+
+        script = " ".join(package.script.strip().split())
+        words = script.split()
+        word_count = len(words)
+        if 20 <= word_count <= 26:
+            normalized = _normalize_cold_open(script)
+            if 20 <= len(normalized.split()) <= 26:
+                return normalized
+        last_error = f"Cold-open script had {word_count} words and could not be normalized"
+    raise RuntimeError(last_error or "Could not generate a valid cold-open script")
 
 
 def _synthesize_voice(client: OpenAI, script: str, voice_path: Path) -> None:
@@ -328,6 +373,7 @@ def build_intro_video(
     date: str,
     unit: str,
     client: OpenAI,
+    progress_callback=None,
 ) -> Path:
     raw_video = Path(raw_video)
     final_video = Path(final_video)
@@ -346,6 +392,8 @@ def build_intro_video(
         main_path = temp_dir / "main_normalized.mp4"
 
         _extract_frame(raw_video, frame_path)
+        if progress_callback:
+            progress_callback(3, 8, "Generating cold-open script")
         script = _generate_script(
             client,
             title,
@@ -355,17 +403,23 @@ def build_intro_video(
             frame_path,
         )
         logger.info("Cold-open script: %s", script)
+        if progress_callback:
+            progress_callback(4, 8, "Synthesizing 7–10 second voiceover")
         _synthesize_voice(client, script, voice_path)
 
         exact_voice_duration = _probe_duration(voice_path)
-        intro_duration = max(7.0, min(exact_voice_duration, 10.0))
+        intro_duration = max(7.0, min(exact_voice_duration, 9.0))
         logger.info(
             "Voice duration %.3fs; intro duration %.3fs",
             exact_voice_duration,
             intro_duration,
         )
 
+        if progress_callback:
+            progress_callback(5, 8, "Measured voice duration; assembling intro")
         _normalize_intro(raw_video, voice_path, intro_duration, intro_path)
+        if progress_callback:
+            progress_callback(6, 8, "Normalizing intro and main video")
         _normalize_main(raw_video, main_path)
 
         concat_file = temp_dir / "concat.txt"

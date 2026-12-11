@@ -1,51 +1,25 @@
 import argparse
+import json
 import logging
-import os
-import shutil
-import sys
 import time
-from datetime import datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from playwright.sync_api import (
-    Page,
-    TimeoutError as PlaywrightTimeoutError,
-    sync_playwright,
-)
-
-import db
+from playwright.sync_api import Page, sync_playwright
 
 
 BASE_DIR = Path(__file__).resolve().parent
 STAGING_DIR = BASE_DIR / "staging"
 PROFILE_DIR = BASE_DIR / "chrome_profile"
-LOG_DIR = BASE_DIR / "logs"
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s %(message)s",
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("upload")
-
-
-def next_peak_slot(hour: int, timezone_name: str) -> datetime:
-    tz = ZoneInfo(timezone_name)
-    now = datetime.now(tz)
-    candidate = now.replace(hour=hour, minute=0, second=0, microsecond=0)
-    if candidate - now < timedelta(minutes=30):
-        candidate += timedelta(days=1)
-    return candidate
 
 
 def get_locator(page: Page, selectors: list[str]):
     for selector in selectors:
         locator = page.locator(selector)
-        try:
-            if locator.count() > 0:
-                return locator.first
-        except Exception:
-            continue
+        if locator.count() > 0:
+            return locator.first
     return None
 
 
@@ -66,22 +40,19 @@ def safe_click(page: Page, selectors: list[str], timeout: int = 10000) -> None:
 def wait_for_upload_complete(page: Page, timeout_ms: int = 900000) -> None:
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
-        status_text = page.locator("body").inner_text(timeout=3000).lower()
-        if "upload complete" in status_text and (
-            "sd processing complete" in status_text
-            or "sd processing" not in status_text
-        ):
-            return
+        text = page.locator("body").inner_text(timeout=3000).lower()
+        if "upload complete" in text:
+            if "sd processing" not in text or "sd processing complete" in text:
+                return
         page.wait_for_timeout(5000)
-    raise TimeoutError("Timed out waiting for upload and SD processing to complete")
+    raise TimeoutError("Timed out waiting for upload and SD processing")
 
 
-def upload_job(page: Page, job: dict, scheduled_at: datetime) -> str:
-    staging = STAGING_DIR / job["dvids_id"]
-    video = staging / "video.mp4"
-    thumbnail = staging / "thumbnail.jpg"
+def upload_job(page: Page, folder: Path, meta: dict) -> None:
+    video = folder / "video.mp4"
+    thumbnail = folder / "thumbnail.jpg"
     if not video.exists() or not thumbnail.exists():
-        raise FileNotFoundError("Staging video or thumbnail is missing")
+        raise FileNotFoundError("Video or thumbnail is missing")
 
     page.goto("https://studio.youtube.com", wait_until="domcontentloaded")
     safe_click(
@@ -96,7 +67,6 @@ def upload_job(page: Page, job: dict, scheduled_at: datetime) -> str:
         page,
         [
             "tp-yt-paper-item:has-text('Upload videos')",
-            "ytd-topbar-menu-button-renderer a:has-text('Upload videos')",
             "text=Upload videos",
         ],
     )
@@ -107,7 +77,7 @@ def upload_job(page: Page, job: dict, scheduled_at: datetime) -> str:
             "input[type=file][accept*='video']",
             "input[type=file]",
         ],
-        )
+    )
     if upload_input is None:
         raise RuntimeError("YouTube Studio video file input was not found")
     upload_input.set_input_files(str(video))
@@ -121,7 +91,7 @@ def upload_job(page: Page, job: dict, scheduled_at: datetime) -> str:
             "input[aria-label='Title']",
             "[aria-label='Add a title']",
         ],
-        job["title"][:100],
+        str(meta["title"])[:100],
     )
     safe_fill(
         page,
@@ -131,7 +101,7 @@ def upload_job(page: Page, job: dict, scheduled_at: datetime) -> str:
             "textarea[aria-label='Description']",
             "#description-textarea",
         ],
-        job["description"],
+        str(meta["description"]),
     )
 
     thumb_input = get_locator(
@@ -141,19 +111,19 @@ def upload_job(page: Page, job: dict, scheduled_at: datetime) -> str:
             "ytcp-thumbnails-entity input[type=file]",
         ],
     )
-    if thumb_input is not None:
-        thumb_input.set_input_files(str(thumbnail))
-    else:
+    if thumb_input is None:
         raise RuntimeError("YouTube Studio thumbnail file input was not found")
+    thumb_input.set_input_files(str(thumbnail))
 
-    kids_selectors = [
-        "tp-yt-paper-radio-button[name='NOT_MADE_FOR_KIDS']",
-        "tp-yt-paper-radio-button:has-text(\"No, it's not made for kids\")",
-        "[name='NOT_MADE_FOR_KIDS']",
-        "text=No, it's not made for kids",
-    ]
-    safe_click(page, kids_selectors)
-
+    safe_click(
+        page,
+        [
+            "tp-yt-paper-radio-button[name='NOT_MADE_FOR_KIDS']",
+            "tp-yt-paper-radio-button:has-text(\"No, it's not made for kids\")",
+            "[name='NOT_MADE_FOR_KIDS']",
+            "text=No, it's not made for kids",
+        ],
+    )
     safe_click(
         page,
         [
@@ -169,71 +139,40 @@ def upload_job(page: Page, job: dict, scheduled_at: datetime) -> str:
             "ytcp-form-input-container[form-input-id='tags'] input",
             "input[aria-label='Tags']",
         ],
-        job["tags"][:450],
+        str(meta["tags"])[:450],
     )
 
-    for selector in (
-        "button#next-button",
-        "#next-button",
-        "button:has-text('Next')",
-    ):
-        locator = page.locator(selector)
-        if locator.count() > 0:
-            break
     for _ in range(3):
-        locator = page.locator("button:has-text('Next')").last
-        if locator.count() == 0:
-            locator = page.locator("#next-button").last
-        locator.click(timeout=10000)
+        next_button = get_locator(
+            page,
+            [
+                "button#next-button",
+                "#next-button",
+                "button:has-text('Next')",
+            ],
+        )
+        if next_button is None:
+            raise RuntimeError("YouTube Studio Next button was not found")
+        next_button.click(timeout=10000)
         page.wait_for_timeout(1500)
 
     safe_click(
         page,
         [
-            "tp-yt-paper-radio-button[name='SCHEDULE']",
-            "text=Schedule",
-            "[aria-label='Schedule']",
+            "tp-yt-paper-radio-button[name='PUBLIC']",
+            "tp-yt-paper-radio-button:has-text('Public')",
+            "text=Public",
         ],
     )
-
-    date_text = scheduled_at.strftime("%Y-%m-%d")
-    time_text = scheduled_at.strftime("%H:%M")
-    safe_fill(
-        page,
-        [
-            "input[type='date']",
-            "ytcp-datetime-picker input[name='datepicker']",
-            "[aria-label='Date']",
-        ],
-        date_text,
-    )
-    safe_fill(
-        page,
-        [
-            "input[type='time']",
-            "ytcp-datetime-picker input[name='timepicker']",
-            "[aria-label='Time']",
-        ],
-        time_text,
-    )
-
     wait_for_upload_complete(page)
     safe_click(
         page,
         [
             "#done-button",
-            "button:has-text('Schedule')",
+            "button:has-text('Publish')",
         ],
     )
     page.wait_for_timeout(3000)
-
-    youtube_url = page.url
-    link = page.locator("a[href*='/watch?v=']").first
-    if link.count() > 0:
-        youtube_url = link.get_attribute("href") or youtube_url
-        if youtube_url.startswith("/"):
-            youtube_url = "https://www.youtube.com" + youtube_url
-    return youtube_url
 
 
 def login_mode() -> None:
@@ -246,16 +185,13 @@ def login_mode() -> None:
             args=["--disable-blink-features=AutomationControlled"],
         )
         page = context.pages[0] if context.pages else context.new_page()
-        page.goto("https://studio.youtube.com", wait_until="domcontentloaded")
-        print("\n>>> A browser window just opened to YouTube Studio.")
-        print(">>> Sign into your Google/YouTube account in that window.")
-        print(">>> Once you see your YouTube Studio dashboard, come back here and press ENTER.\n")
+        page.goto("https://youtube.com", wait_until="domcontentloaded")
+        print("Sign in to YouTube, then keep this window open.")
         try:
             input()
         except EOFError:
-            page.wait_for_event("close", timeout=0)
+            context.close()
         context.close()
-
 
 
 def main() -> None:
@@ -271,70 +207,40 @@ def main() -> None:
         return
 
     load_dotenv(BASE_DIR / ".env")
-    db.init_db()
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-    hour = int(os.getenv("DAILY_UPLOAD_HOUR", "17"))
-    timezone_name = os.getenv("TIMEZONE", "America/New_York")
-    if hour < 0 or hour > 23:
-        raise ValueError("DAILY_UPLOAD_HOUR must be from 0 through 23")
 
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=str(PROFILE_DIR),
             headless=False,
-            channel="chrome",
             args=["--disable-blink-features=AutomationControlled"],
         )
         page = context.pages[0] if context.pages else context.new_page()
         while True:
             try:
-                tz = ZoneInfo(timezone_name)
-                today = datetime.now(tz).date().isoformat()
-                if db.has_daily_scheduled_or_published(today):
-                    time.sleep(60)
-                    continue
-
-                job = db.claim_pending_upload()
-                if not job:
-                    time.sleep(60)
-                    continue
-
-                scheduled_at = next_peak_slot(hour, timezone_name)
-                try:
-                    youtube_url = upload_job(page, job, scheduled_at)
-                    db.mark_scheduled(
-                        job["dvids_id"],
-                        scheduled_at.isoformat(),
-                        youtube_url,
-                    )
-                    video = STAGING_DIR / job["dvids_id"] / "video.mp4"
-                    if video.exists():
-                        video.unlink()
-                    logger.info(
-                        "Scheduled %s for %s",
-                        job["dvids_id"],
-                        scheduled_at.isoformat(),
-                    )
-                except Exception as exc:
-                    logger.exception("Upload failed for %s", job["dvids_id"])
-                    staging = STAGING_DIR / job["dvids_id"]
-                    staging.mkdir(parents=True, exist_ok=True)
-                    try:
-                        page.screenshot(
-                            path=str(staging / f"error_{job['dvids_id']}.png"),
-                            full_page=True,
-                        )
-                    except Exception:
-                        logger.exception("Could not save upload error screenshot")
-                    db.mark_failed(
-                        job["dvids_id"],
-                        f"{type(exc).__name__}: {exc}",
-                    )
+                for folder in sorted(STAGING_DIR.iterdir()):
+                    if not folder.is_dir():
+                        continue
+                    video = folder / "video.mp4"
+                    meta_path = folder / "meta.json"
+                    approved = folder / "approved.flag"
+                    thumbnail = folder / "thumbnail.jpg"
+                    if not (
+                        video.exists()
+                        and meta_path.exists()
+                        and approved.exists()
+                        and thumbnail.exists()
+                    ):
+                        continue
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    upload_job(page, folder, meta)
+                    video.unlink(missing_ok=True)
+                    approved.unlink(missing_ok=True)
+                    logger.info("Published approved video %s", folder.name)
             except Exception:
-                logger.exception("Unexpected upload worker error")
-            time.sleep(30)
+                logger.exception("Approved upload failed")
+            time.sleep(10)
 
 
 if __name__ == "__main__":

@@ -3,186 +3,242 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Code3 Airport Ingest</title>
-  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <title>YouTube Video Approval</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #090b10;
-      --panel: #11151d;
-      --panel-2: #171c26;
-      --line: #293142;
-      --text: #f5f7fb;
-      --muted: #9ca7ba;
-      --blue: #4da3ff;
-      --red: #ff5d72;
-      --green: #54d18a;
-      --amber: #f1b84b;
+      --bg:#090b10; --panel:#11151d; --line:#293142;
+      --text:#f5f7fb; --muted:#9ca7ba; --amber:#F59E0B;
+      --blue:#4da3ff; --green:#54d18a;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing:border-box; }
     body {
-      margin: 0;
-      background: radial-gradient(circle at top right, #172136 0, var(--bg) 38%);
-      color: var(--text);
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+      margin:0; background:radial-gradient(circle at top right,#172136 0,var(--bg) 38%);
+      color:var(--text); font-family:Inter,ui-sans-serif,system-ui,sans-serif;
     }
-    header {
-      max-width: 1180px;
-      margin: 0 auto;
-      padding: 28px 20px 16px;
+    header, main { max-width:1180px; margin:auto; padding:24px 20px; }
+    h1 { margin:0 0 16px; font-size:22px; }
+    .ingest-form { display:flex; gap:8px; }
+    .ingest-form input {
+      flex:1; min-width:0; border:1px solid var(--line); border-radius:8px;
+      background:#0d1118; color:var(--text); padding:11px 12px;
     }
-    h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: -0.02em; }
-    .sub { color: var(--muted); font-size: 13px; }
-    .status-strip {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 10px;
-      margin-top: 18px;
-    }
-    .metric {
-      background: rgba(17, 21, 29, 0.92);
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 13px 14px;
-    }
-    .metric label { display:block; color: var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
-    .metric strong { display:block; margin-top:5px; font-size:15px; }
-    main { max-width: 1180px; margin: 0 auto; padding: 10px 20px 40px; }
-    .grid { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:14px; }
-    .card {
-      background: linear-gradient(145deg, var(--panel), #0d1017);
-      border: 1px solid var(--line);
-      border-radius:12px;
-      overflow:hidden;
-    }
-    .thumb {
-      width:100%;
-      aspect-ratio:16/9;
-      object-fit:cover;
-      display:block;
-      background:#202633;
-    }
-    .content { padding:13px; }
-    .title { font-size:15px; line-height:1.35; min-height:40px; margin:0 0 8px; }
-    .meta { color:var(--muted); font-size:12px; line-height:1.55; }
-    .meta a { color:var(--blue); text-decoration:none; }
-    .badge {
-      display:inline-block;
-      border-radius:999px;
-      padding:4px 8px;
-      font-size:10px;
-      font-weight:700;
-      letter-spacing:.05em;
-      border:1px solid currentColor;
-      margin-bottom:9px;
-    }
-    .PENDING_UPLOAD { color:var(--amber); }
-    .SCHEDULED { color:var(--green); }
-    .FAILED { color:var(--red); }
-    .DISCOVERED,.UPLOADING { color:var(--blue); }
-    .actions { display:flex; gap:7px; margin-top:12px; }
     button {
-      border:1px solid var(--line);
-      border-radius:7px;
-      background:var(--panel-2);
-      color:var(--text);
-      padding:7px 9px;
-      cursor:pointer;
-      font-size:12px;
+      border:1px solid var(--line); border-radius:7px; background:#171c26;
+      color:var(--text); padding:9px 12px; cursor:pointer;
     }
-    button:hover { border-color:#52627d; }
+    .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+    video, .thumb { width:100%; aspect-ratio:16/9; object-fit:cover; background:#202633; }
+    .thumb { display:block; }
+    .content { padding:14px; }
+    .title { font-size:16px; margin:0 0 8px; }
+    .meta { color:var(--muted); white-space:pre-wrap; font-size:12px; line-height:1.5; }
+    .actions { display:flex; gap:8px; margin-top:12px; }
     .danger { color:#ff91a0; }
-    .empty { color:var(--muted); padding:30px 0; }
+    .status { color:var(--muted); margin:0 0 12px; font-size:13px; }
+    .progress { color:#93c5fd; margin:8px 0; font-size:13px; }
+    .error { color:#ff91a0; margin:8px 0; font-size:13px; white-space:pre-wrap; }
     dialog {
-      max-width:min(920px,92vw);
-      border:1px solid var(--line);
-      border-radius:12px;
-      background:var(--panel);
-      color:var(--text);
-      padding:10px;
+      max-width:720px; border:1px solid var(--amber); border-radius:12px;
+      background:var(--panel); color:var(--text); padding:18px;
     }
-    dialog img { max-width:100%; max-height:75vh; display:block; }
-    dialog button { float:right; margin-bottom:8px; }
-    @media (max-width:900px) { .grid { grid-template-columns:repeat(2,1fr); } }
-    @media (max-width:620px) {
-      .status-strip { grid-template-columns:repeat(2,1fr); }
-      .grid { grid-template-columns:1fr; }
+    dialog::backdrop { background:rgba(0,0,0,.75); }
+    .warning {
+      border:1px solid var(--amber); border-radius:8px;
+      background:rgba(245,158,11,.12); color:#FCD34D;
+      padding:12px; margin:10px 0; line-height:1.45;
     }
+    .dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
+    .empty { color:var(--muted); padding:20px 0; }
+    @media(max-width:800px) { .grid { grid-template-columns:1fr; } }
   </style>
 </head>
 <body>
   <header>
-    <h1>Code3 Airport Ingest</h1>
-    <div class="sub">DVIDS airport and aviation law enforcement queue</div>
-    <div class="status-strip">
-      <div class="metric">
-        <label>Daily quota</label>
-        <strong>{{ daily_quota }}/1 {% if daily_quota == 1 %}Scheduled Today{% else %}Available{% endif %}</strong>
-      </div>
-      <div class="metric">
-        <label>Next peak upload</label>
-        <strong>{{ next_upload or "No upload scheduled" }}</strong>
-      </div>
-      <div class="metric"><label>Pending</label><strong>{{ counts.get("PENDING_UPLOAD",0) }}</strong></div>
-      <div class="metric">
-        <label>Scheduled / Failed</label>
-        <strong>{{ counts.get("SCHEDULED",0) }} / {{ counts.get("FAILED",0) }}</strong>
-      </div>
+    <h1>YouTube Video Approval</h1>
+    <div class="ingest-form">
+      <input id="youtube-url" type="url" placeholder="Paste a YouTube video URL">
+      <button id="process-button" type="button" onclick="processVideo()">Process Video</button>
     </div>
   </header>
   <main>
-    {% if jobs %}
+    <div class="status">
+      Processing: {{ jobs.processing|length }} · Ready: {{ jobs.ready|length }} ·
+      Failed: {{ jobs.failed|length }} · Approved: {{ jobs.approved|length }} · Uploaded: {{ jobs.uploaded|length }}
+    </div>
+    {% set all_jobs = jobs.ready + jobs.processing + jobs.failed + jobs.approved + jobs.uploaded %}
+    {% if all_jobs %}
     <div class="grid">
-      {% for job in jobs %}
-      <article class="card">
-        <img class="thumb"
-             src="/staging/{{ job.dvids_id }}/thumbnail.jpg"
-             alt="Video thumbnail"
-             onerror="this.style.display='none'">
+      {% for job in all_jobs %}
+      {% set state = "Ready for Preview" %}
+      {% if job.video_id in jobs.processing|map(attribute="video_id")|list %}{% set state = "Processing" %}{% endif %}
+      {% if job.video_id in jobs.failed|map(attribute="video_id")|list %}{% set state = "Failed" %}{% endif %}
+      {% if job.video_id in jobs.approved|map(attribute="video_id")|list %}{% set state = "Approved" %}{% endif %}
+      {% if job.video_id in jobs.uploaded|map(attribute="video_id")|list %}{% set state = "Uploaded" %}{% endif %}
+      <article class="card" data-video-id="{{ job.video_id }}" data-state="{{ state }}">
+        {% if state == "Ready for Preview" or state == "Approved" %}
+        <video controls preload="metadata" poster="/staging/{{ job.video_id }}/thumbnail.jpg">
+          <source src="/staging/{{ job.video_id }}/video.mp4" type="video/mp4">
+        </video>
+        {% else %}
+        {% if job.has_thumbnail %}
+        <img class="thumb" src="/staging/{{ job.video_id }}/thumbnail.jpg"
+             alt="Thumbnail" onerror="this.style.display='none'">
+        {% endif %}
+        {% endif %}
         <div class="content">
-          <span class="badge {{ job.status }}">{{ job.status }}</span>
-          <h2 class="title">{{ job.title or "Awaiting OpenAI packaging" }}</h2>
-          <div class="meta">
-            <div>Duration: {% if job.duration %}{{ (job.duration // 60)|int }}m {{ (job.duration % 60)|int }}s{% else %}Unknown{% endif %}</div>
-            <div>Source: <a href="{{ job.source_url }}" target="_blank" rel="noopener">DVIDS {{ job.dvids_id }}</a></div>
-            {% if job.scheduled_at %}<div>Scheduled: {{ job.scheduled_at }}</div>{% endif %}
-            {% if job.youtube_url %}<div><a href="{{ job.youtube_url }}" target="_blank" rel="noopener">YouTube video</a></div>{% endif %}
+          <div class="status">{{ state }}</div>
+          {% if job.progress %}
+          <div class="progress">
+            Step {{ job.progress.step }} of {{ job.progress.total }} ·
+            {{ job.progress.percent }}% — {{ job.progress.message }}
           </div>
+          {% elif state == "Processing" %}
+          <div class="progress">Starting processing...</div>
+          {% endif %}
+          {% if job.error %}
+          <div class="error">{{ job.error }}</div>
+          {% endif %}
+          <h2 class="title">{{ job.title }}</h2>
+          <div class="meta">{{ job.description }}</div>
+          <div class="meta" style="margin-top:8px">Tags: {{ job.tags }}</div>
+          {% if state == "Ready for Preview" %}
           <div class="actions">
-            {% if job.status == "FAILED" %}
-            <button
-              hx-post="/api/jobs/{{ job.dvids_id }}/retry"
-              hx-swap="none"
-              hx-on::after-request="window.location.reload()">Retry</button>
-            <button
-              class="danger"
-              onclick="openError('{{ job.dvids_id }}')">View Error Screenshot</button>
-            {% endif %}
-            <button
-              class="danger"
-              hx-post="/api/jobs/{{ job.dvids_id }}/delete"
-              hx-swap="none"
-              hx-on::after-request="window.location.reload()">Delete</button>
+            <button type="button" onclick="openUploadWarning('{{ job.video_id }}')">Approve &amp; Publish</button>
+            <button type="button" class="danger" onclick="deleteJob('{{ job.video_id }}')">Delete</button>
           </div>
+          {% endif %}
+          {% if state == "Failed" %}
+          <div class="actions">
+            <button type="button" onclick="retryJob('{{ job.video_id }}')">Retry</button>
+            <button type="button" class="danger" onclick="deleteJob('{{ job.video_id }}')">Delete</button>
+          </div>
+          {% endif %}
         </div>
       </article>
       {% endfor %}
     </div>
     {% else %}
-    <div class="empty">No jobs in the queue.</div>
+    <div class="empty">No videos in staging.</div>
     {% endif %}
   </main>
-  <dialog id="error-dialog">
-    <button onclick="document.querySelector('#error-dialog').close()">Close</button>
-    <img id="error-image" alt="Upload error screenshot">
+  <dialog id="upload-warning">
+    <h2>Confirm Immediate Upload</h2>
+    <div class="warning">
+      ⚠️ <strong>Video &amp; Format Check:</strong> Confirm the 10-second AI intro, audio levels,
+      thumbnail, and metadata match your channel's format.
+    </div>
+    <div class="warning">
+      ⚠️ <strong>Immediate Public Upload:</strong> Confirming will trigger the browser bot to
+      immediately upload and publish this video publicly to YouTube.
+    </div>
+    <div class="dialog-actions">
+      <button type="button" onclick="closeWarning()">Cancel</button>
+      <button type="button" onclick="approveJob()">Approve &amp; Publish</button>
+    </div>
   </dialog>
   <script>
-    function openError(id) {
-      const dialog = document.querySelector('#error-dialog');
-      document.querySelector('#error-image').src =
-        '/staging/' + encodeURIComponent(id) + '/error_' + encodeURIComponent(id) + '.png';
-      dialog.showModal();
+    let selectedVideoId = null;
+
+    async function processVideo() {
+      const input = document.querySelector('#youtube-url');
+      const url = input.value.trim();
+      if (!url) { input.focus(); return; }
+      const button = document.querySelector('#process-button');
+      button.disabled = true;
+      button.textContent = "Processing...";
+      try {
+        const response = await fetch('/api/ingest', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({url})
+        });
+        const data = await response.json();
+        if (!response.ok) { alert(data.detail || "Could not process video"); return; }
+        window.location.reload();
+      } catch (_) {
+        alert("Could not process video");
+      } finally {
+        button.disabled = false;
+        button.textContent = "Process Video";
+      }
     }
+
+    function openUploadWarning(videoId) {
+      selectedVideoId = videoId;
+      document.querySelector('#upload-warning').showModal();
+    }
+    function closeWarning() {
+      document.querySelector('#upload-warning').close();
+    }
+    async function approveJob() {
+      if (!selectedVideoId) return;
+      const response = await fetch('/api/jobs/' + encodeURIComponent(selectedVideoId) + '/approve', {
+        method:'POST'
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        alert(data.detail || "Could not approve video");
+        return;
+      }
+      closeWarning();
+      window.location.reload();
+    }
+    async function deleteJob(videoId) {
+      if (!confirm("Delete this staged video?")) return;
+      await fetch('/api/jobs/' + encodeURIComponent(videoId) + '/delete', {method:'POST'});
+      window.location.reload();
+    }
+
+    async function retryJob(videoId) {
+      const response = await fetch('/api/ingest', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({url:'https://www.youtube.com/watch?v=' + videoId})
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        alert(data.detail || "Could not retry video");
+        return;
+      }
+      window.location.reload();
+    }
+
+    let statusPoll = null;
+    async function pollStatus() {
+      try {
+        const response = await fetch('/api/status');
+        if (!response.ok) return;
+        const jobs = await response.json();
+        for (const groupName of ['processing', 'ready', 'failed', 'approved', 'uploaded']) {
+          for (const job of jobs[groupName] || []) {
+            const card = document.querySelector('[data-video-id="' + job.video_id + '"]');
+            if (card) {
+              const progress = card.querySelector('.progress');
+              if (job.progress) {
+                if (progress) {
+                  progress.textContent =
+                    'Step ' + job.progress.step + ' of ' + job.progress.total +
+                    ' · ' + job.progress.percent + '% — ' + job.progress.message;
+                }
+              }
+              const error = card.querySelector('.error');
+              if (job.error) {
+                if (error) error.textContent = job.error;
+              }
+            }
+          }
+        }
+        for (const job of jobs.ready || []) {
+          const card = document.querySelector('[data-video-id="' + job.video_id + '"]');
+          if (card && card.dataset.state !== 'Ready for Preview') {
+            window.location.reload();
+          }
+        }
+      } catch (_) {}
+    }
+    statusPoll = setInterval(pollStatus, 3000);
   </script>
 </body>
 </html>

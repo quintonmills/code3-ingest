@@ -13,6 +13,15 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m playwright install chromium
 
+if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+  if command -v brew >/dev/null 2>&1; then
+    brew install ffmpeg
+  else
+    echo "FFmpeg and ffprobe are required. Install them with: brew install ffmpeg"
+    exit 1
+  fi
+fi
+
 if [[ ! -f ".env" ]]; then
   cp .env.example .env
   echo "Created .env from .env.example. Configure OPENAI_API_KEY before uploading."
@@ -37,14 +46,12 @@ rotate_log() {
   fi
 }
 
-rotate_log "logs/ingest.log"
 rotate_log "logs/upload.log"
 rotate_log "logs/dashboard.log"
 
 caffeinate -i bash -c '
   set -euo pipefail
   trap "kill 0" EXIT INT TERM
-  python ingest_worker.py >> logs/ingest.log 2>&1 &
   python upload_worker.py >> logs/upload.log 2>&1 &
   uvicorn dashboard:app --host 127.0.0.1 --port 8000 >> logs/dashboard.log 2>&1 &
   wait
