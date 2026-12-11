@@ -1,0 +1,9 @@
+.env
+chrome_profile/
+logs/
+staging/
+queue.db
+queue.db-shm
+queue.db-wal
+__pycache__/
+*.py[cod]
