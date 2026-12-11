@@ -26,14 +26,34 @@ def get_locator(page: Page, selectors: list[str]):
 def safe_fill(page: Page, selectors: list[str], value: str) -> None:
     locator = get_locator(page, selectors)
     if locator is None:
-        raise RuntimeError(f"Could not find input: {selectors[0]}")
-    locator.fill(value)
+        deadline_selector = selectors[0]
+        for _ in range(60):
+            locator = get_locator(page, selectors)
+            if locator is not None:
+                break
+            page.wait_for_timeout(1000)
+    if locator is None:
+        raise RuntimeError(f"Could not find input: {deadline_selector}")
+    locator.wait_for(state="visible", timeout=60000)
+    try:
+        locator.fill(value)
+    except Exception:
+        locator.click()
+        page.keyboard.press("Control+A")
+        page.keyboard.insert_text(value)
 
 
 def safe_click(page: Page, selectors: list[str], timeout: int = 10000) -> None:
     locator = get_locator(page, selectors)
     if locator is None:
+        for _ in range(60):
+            locator = get_locator(page, selectors)
+            if locator is not None:
+                break
+            page.wait_for_timeout(1000)
+    if locator is None:
         raise RuntimeError(f"Could not find button: {selectors[0]}")
+    locator.wait_for(state="visible", timeout=timeout)
     locator.click(timeout=timeout)
 
 
@@ -48,20 +68,50 @@ def wait_for_upload_complete(page: Page, timeout_ms: int = 900000) -> None:
     raise TimeoutError("Timed out waiting for upload and SD processing")
 
 
+def save_upload_error(folder: Path, exc: Exception, page: Page) -> None:
+    (folder / "error.json").write_text(
+        json.dumps(
+            {
+                "error": f"{type(exc).__name__}: {exc}",
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    try:
+        page.screenshot(path=str(folder / "upload_error.png"), full_page=True)
+    except Exception:
+        logger.exception("Could not save upload error screenshot")
+
+
 def upload_job(page: Page, folder: Path, meta: dict) -> None:
     video = folder / "video.mp4"
     thumbnail = folder / "thumbnail.jpg"
     if not video.exists() or not thumbnail.exists():
         raise FileNotFoundError("Video or thumbnail is missing")
 
-    page.goto("https://studio.youtube.com", wait_until="domcontentloaded")
+    page.goto(
+        "https://studio.youtube.com",
+        wait_until="domcontentloaded",
+        timeout=60000,
+    )
+    page.wait_for_timeout(5000)
+    logger.info("YouTube Studio page: %s", page.url)
+    if "studio.youtube.com" not in page.url:
+        raise RuntimeError(
+            f"YouTube Studio did not open correctly; browser URL is {page.url}"
+        )
     safe_click(
         page,
         [
+            "ytcp-button#create-icon",
+            "button[aria-label='Create']",
+            "button[aria-label='Create videos and more']",
             "button:has-text('Create')",
-            "[aria-label='Create']",
             "#create-icon",
+            "text=Create",
         ],
+        timeout=30000,
     )
     safe_click(
         page,
@@ -170,6 +220,7 @@ def upload_job(page: Page, folder: Path, meta: dict) -> None:
         [
             "#done-button",
             "button:has-text('Publish')",
+            "button:has-text('Save')",
         ],
     )
     page.wait_for_timeout(3000)
@@ -233,11 +284,17 @@ def main() -> None:
                         and thumbnail.exists()
                     ):
                         continue
-                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                    upload_job(page, folder, meta)
-                    video.unlink(missing_ok=True)
-                    approved.unlink(missing_ok=True)
-                    logger.info("Published approved video %s", folder.name)
+                    try:
+                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                        upload_job(page, folder, meta)
+                        video.unlink(missing_ok=True)
+                        approved.unlink(missing_ok=True)
+                        (folder / "upload_error.png").unlink(missing_ok=True)
+                        (folder / "error.json").unlink(missing_ok=True)
+                        logger.info("Published approved video %s", folder.name)
+                    except Exception as exc:
+                        save_upload_error(folder, exc, page)
+                        logger.exception("Approved upload failed for %s", folder.name)
             except Exception:
                 logger.exception("Approved upload failed")
             time.sleep(10)

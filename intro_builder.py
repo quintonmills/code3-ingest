@@ -422,11 +422,6 @@ def build_intro_video(
             progress_callback(6, 8, "Normalizing intro and main video")
         _normalize_main(raw_video, main_path)
 
-        concat_file = temp_dir / "concat.txt"
-        concat_file.write_text(
-            f"file '{intro_path.as_posix()}'\nfile '{main_path.as_posix()}'\n",
-            encoding="utf-8",
-        )
         assembled_path = temp_dir / "assembled.mp4"
         _run(
             [
@@ -434,14 +429,31 @@ def build_intro_video(
                 "-y",
                 "-v",
                 "error",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
                 "-i",
-                str(concat_file),
-                "-c",
-                "copy",
+                str(intro_path),
+                "-i",
+                str(main_path),
+                "-filter_complex",
+                "[0:v:0][0:a:0][1:v:0][1:a:0]"
+                "concat=n=2:v=1:a=1[v][a]",
+                "-map",
+                "[v]",
+                "-map",
+                "[a]",
+                "-r",
+                "30",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ar",
+                "48000",
+                "-ac",
+                "2",
                 "-movflags",
                 "+faststart",
                 str(assembled_path),
@@ -451,4 +463,6 @@ def build_intro_video(
 
     if not final_video.exists():
         raise RuntimeError("FFmpeg did not produce final video.mp4")
+    if not _probe_has_audio(final_video):
+        raise RuntimeError("Final assembled video.mp4 has no audio stream")
     return final_video

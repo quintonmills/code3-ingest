@@ -52,7 +52,7 @@ rotate_log "logs/dashboard.log"
 caffeinate -i bash -c '
   set -euo pipefail
   trap "kill 0" EXIT INT TERM
-  python upload_worker.py >> logs/upload.log 2>&1 &
-  uvicorn dashboard:app --host 127.0.0.1 --port 8000 >> logs/dashboard.log 2>&1 &
+  .venv/bin/python upload_worker.py >> logs/upload.log 2>&1 &
+  .venv/bin/python -m uvicorn dashboard:app --host 127.0.0.1 --port 8000 >> logs/dashboard.log 2>&1 &
   wait
 '
