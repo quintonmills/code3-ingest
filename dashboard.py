@@ -51,9 +51,9 @@ def index(request: Request):
         None,
     )
     return templates.TemplateResponse(
-        "index.html",
-        {
-            "request": request,
+        request=request,
+        name="index.html",
+        context={
             "jobs": jobs,
             "counts": counts,
             "daily_quota": scheduled_today,
