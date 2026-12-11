@@ -243,17 +243,19 @@ def login_mode() -> None:
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=str(PROFILE_DIR),
             headless=False,
-            channel="chrome",
             args=["--disable-blink-features=AutomationControlled"],
         )
         page = context.pages[0] if context.pages else context.new_page()
-        page.goto("https://youtube.com", wait_until="domcontentloaded")
-        print("Sign in to YouTube. Keep this window open; press Enter only after login.")
+        page.goto("https://studio.youtube.com", wait_until="domcontentloaded")
+        print("\n>>> A browser window just opened to YouTube Studio.")
+        print(">>> Sign into your Google/YouTube account in that window.")
+        print(">>> Once you see your YouTube Studio dashboard, come back here and press ENTER.\n")
         try:
             input()
         except EOFError:
-            logger.info("Login mode reached EOF; close the browser manually")
+            page.wait_for_event("close", timeout=0)
         context.close()
+
 
 
 def main() -> None:
@@ -333,3 +335,7 @@ def main() -> None:
             except Exception:
                 logger.exception("Unexpected upload worker error")
             time.sleep(30)
+
+
+if __name__ == "__main__":
+    main()

@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
 from pydantic import BaseModel, Field
 
 import db
+from intro_builder import build_intro_video
 from search_provider import AirportSearchProvider
 
 
@@ -313,13 +314,50 @@ def process_candidate(candidate: dict, whisper: WhisperModel, client: OpenAI) ->
         db.update_packaged_job(dvids_id, {"duration": duration})
         video_path = download_video(candidate["url"], staging)
         video_path = ensure_mp4(video_path)
-        if video_path.name != "video.mp4":
-            final_video = staging / "video.mp4"
-            video_path.replace(final_video)
+        final_video = staging / "video.mp4"
+        raw_video = video_path
+
+        official_caption = candidate.get("description") or info.get("description") or ""
+        candidate_title = candidate.get("title") or info.get("title") or f"DVIDS {dvids_id}"
+        upload_date = info.get("upload_date") or candidate.get("date") or ""
+        if len(upload_date) == 8 and upload_date.isdigit():
+            upload_date = (
+                f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+            )
+        unit = (
+            candidate.get("unit")
+            or info.get("uploader")
+            or info.get("creator")
+            or "Originating DVIDS unit"
+        )
+
+        try:
+            video_path = build_intro_video(
+                raw_video=raw_video,
+                final_video=final_video,
+                title=candidate_title,
+                caption=official_caption,
+                date=upload_date,
+                unit=unit,
+                client=client,
+            )
+        except Exception as intro_error:
+            logger.exception(
+                "Intro builder failed for %s; using raw video fallback",
+                dvids_id,
+            )
+            if raw_video.resolve() != final_video.resolve():
+                if final_video.exists():
+                    final_video.unlink()
+                raw_video.replace(final_video)
+            video_path = final_video
+
+        if raw_video.exists() and raw_video.resolve() != final_video.resolve():
+            raw_video.unlink()
+        if final_video.exists():
             video_path = final_video
 
         transcript, _ = extract_transcript(whisper, video_path)
-        official_caption = candidate.get("description") or info.get("description") or ""
         package = generate_package(
             client,
             official_caption,

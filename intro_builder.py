@@ -1,0 +1,400 @@
+import base64
+import json
+import logging
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import cv2
+from openai import OpenAI
+from pydantic import BaseModel, Field
+
+
+logger = logging.getLogger("intro")
+
+
+class ColdOpenScript(BaseModel):
+    script: str = Field(
+        description="One 20-to-26-word documentary cold open with two sentences."
+    )
+
+
+def _run(command: list[str]) -> str:
+    result = subprocess.run(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"{command[0]} failed ({result.returncode}): {result.stderr.strip()}"
+        )
+    return result.stdout.strip()
+
+
+def _probe_duration(path: Path) -> float:
+    output = _run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            str(path),
+        ]
+    )
+    return float(output)
+
+
+def _probe_has_audio(path: Path) -> bool:
+    output = _run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+            str(path),
+        ]
+    )
+    return bool(output.strip())
+
+
+def _extract_frame(raw_video: Path, frame_path: Path) -> None:
+    capture = cv2.VideoCapture(str(raw_video))
+    if not capture.isOpened():
+        raise RuntimeError("Could not open raw video for frame extraction")
+    capture.set(cv2.CAP_PROP_POS_MSEC, 5000)
+    ok, frame = capture.read()
+    capture.release()
+    if not ok or frame is None:
+        raise RuntimeError("Could not extract a JPEG frame at the 5-second mark")
+    ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    if not ok:
+        raise RuntimeError("Could not encode the 5-second JPEG frame")
+    frame_path.write_bytes(encoded.tobytes())
+
+
+def _generate_script(
+    client: OpenAI,
+    title: str,
+    caption: str,
+    date: str,
+    unit: str,
+    frame_path: Path,
+) -> str:
+    image_bytes = frame_path.read_bytes()
+    image_data = base64.b64encode(image_bytes).decode("ascii")
+    response = client.beta.chat.completions.parse(
+        model="gpt-4o-mini",
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "Write one factual airport-security documentary cold-open. "
+                    "Use only the supplied metadata and single frame. Never invent "
+                    "names, locations, charges, injuries, outcomes, or operational details."
+                ),
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "Create exactly two sentences totaling 20 to 26 words. "
+                            "Sentence 1 states the date, airport/location, and responding "
+                            "unit or officers. Sentence 2 sets up the initial situation "
+                            "without revealing the outcome and ends with a suspense "
+                            "question. Metadata:\n"
+                            f"Title: {title or 'Not provided'}\n"
+                            f"Caption/summary: {caption or 'Not provided'}\n"
+                            f"Date: {date or 'Not provided'}\n"
+                            f"Unit: {unit or 'Not provided'}"
+                        ),
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{image_data}",
+                            "detail": "low",
+                        },
+                    },
+                ],
+            },
+        ],
+        response_format=ColdOpenScript,
+        temperature=0.2,
+    )
+    package = response.choices[0].message.parsed
+    if package is None:
+        raise RuntimeError("OpenAI did not return the cold-open script")
+
+    script = " ".join(package.script.strip().split())
+    word_count = len(script.split())
+    if word_count < 20 or word_count > 26:
+        raise RuntimeError(
+            f"Cold-open script has {word_count} words; expected 20 to 26"
+        )
+    if not script.endswith("?"):
+        raise RuntimeError("Cold-open script must end with a suspense question")
+    return script
+
+
+def _synthesize_voice(client: OpenAI, script: str, voice_path: Path) -> None:
+    response = client.audio.speech.create(
+        model="tts-1",
+        voice="onyx",
+        speed=1.05,
+        input=script,
+        response_format="mp3",
+    )
+    if hasattr(response, "write_to_file"):
+        response.write_to_file(str(voice_path))
+    elif hasattr(response, "content"):
+        voice_path.write_bytes(response.content)
+    else:
+        response.stream_to_file(str(voice_path))
+    if not voice_path.exists() or voice_path.stat().st_size == 0:
+        raise RuntimeError("OpenAI TTS did not create intro_voice.mp3")
+
+
+def _normalize_intro(
+    raw_video: Path,
+    voice_path: Path,
+    duration: float,
+    output_path: Path,
+) -> None:
+    has_audio = _probe_has_audio(raw_video)
+    vf = (
+        "scale=1920:1080:force_original_aspect_ratio=decrease,"
+        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,"
+        "setsar=1,fps=30,format=yuv420p"
+    )
+
+    if has_audio:
+        filter_complex = (
+            f"[0:v]trim=duration={duration:.3f},setpts=PTS-STARTPTS,{vf}[v];"
+            f"[0:a]atrim=duration={duration:.3f},asetpts=PTS-STARTPTS,"
+            "volume=0.12,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"apad,atrim=duration={duration:.3f}[bg];"
+            "[1:a]aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume=1.0,apad,atrim=duration={duration:.3f},asetpts=PTS-STARTPTS[voice];"
+            "[bg][voice]amix=inputs=2:duration=longest:dropout_transition=0,"
+            f"aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration={duration:.3f}[a]"
+        )
+        command = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(raw_video),
+            "-i",
+            str(voice_path),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+        ]
+    else:
+        filter_complex = (
+            f"[0:v]trim=duration={duration:.3f},setpts=PTS-STARTPTS,{vf}[v];"
+            "[1:a]aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume=1.0,apad,atrim=duration={duration:.3f},asetpts=PTS-STARTPTS[a]"
+        )
+        command = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(raw_video),
+            "-i",
+            str(voice_path),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+        ]
+
+    command.extend(
+        [
+            "-t",
+            f"{duration:.3f}",
+            "-r",
+            "30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            str(output_path),
+        ]
+    )
+    _run(command)
+
+
+def _normalize_main(raw_video: Path, output_path: Path) -> None:
+    vf = (
+        "scale=1920:1080:force_original_aspect_ratio=decrease,"
+        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,"
+        "setsar=1,fps=30,format=yuv420p"
+    )
+    command = ["ffmpeg", "-y", "-v", "error", "-i", str(raw_video)]
+    if _probe_has_audio(raw_video):
+        command.extend(
+            [
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-vf",
+                vf,
+                "-af",
+                "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+            ]
+        )
+    else:
+        command.extend(
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=48000",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-vf",
+                vf,
+                "-af",
+                "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo",
+                "-shortest",
+            ]
+        )
+    command.extend(
+        [
+            "-r",
+            "30",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            str(output_path),
+        ]
+    )
+    _run(command)
+
+
+def build_intro_video(
+    raw_video: Path,
+    final_video: Path,
+    title: str,
+    caption: str,
+    date: str,
+    unit: str,
+    client: OpenAI,
+) -> Path:
+    raw_video = Path(raw_video)
+    final_video = Path(final_video)
+    if not raw_video.exists():
+        raise FileNotFoundError(f"Raw video does not exist: {raw_video}")
+
+    final_video.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".intro-",
+        dir=str(final_video.parent),
+    ) as temp_name:
+        temp_dir = Path(temp_name)
+        frame_path = temp_dir / "frame_5_seconds.jpg"
+        voice_path = temp_dir / "intro_voice.mp3"
+        intro_path = temp_dir / "intro_normalized.mp4"
+        main_path = temp_dir / "main_normalized.mp4"
+
+        _extract_frame(raw_video, frame_path)
+        script = _generate_script(
+            client,
+            title,
+            caption,
+            date,
+            unit,
+            frame_path,
+        )
+        logger.info("Cold-open script: %s", script)
+        _synthesize_voice(client, script, voice_path)
+
+        exact_voice_duration = _probe_duration(voice_path)
+        intro_duration = max(7.0, min(exact_voice_duration, 10.0))
+        logger.info(
+            "Voice duration %.3fs; intro duration %.3fs",
+            exact_voice_duration,
+            intro_duration,
+        )
+
+        _normalize_intro(raw_video, voice_path, intro_duration, intro_path)
+        _normalize_main(raw_video, main_path)
+
+        concat_file = temp_dir / "concat.txt"
+        concat_file.write_text(
+            f"file '{intro_path.as_posix()}'\nfile '{main_path.as_posix()}'\n",
+            encoding="utf-8",
+        )
+        assembled_path = temp_dir / "assembled.mp4"
+        _run(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_file),
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                str(assembled_path),
+            ]
+        )
+        os.replace(assembled_path, final_video)
+
+    if not final_video.exists():
+        raise RuntimeError("FFmpeg did not produce final video.mp4")
+    return final_video
