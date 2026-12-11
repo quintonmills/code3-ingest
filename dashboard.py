@@ -96,6 +96,7 @@ def scan_jobs() -> dict[str, list[dict]]:
                 "tags": meta.get("tags", ""),
                 "progress": progress,
                 "error": error,
+                "quality_notes": meta.get("quality_notes", "Raw unedited clip"),
                 "has_thumbnail": (folder / "thumbnail.jpg").exists(),
                 "has_video": (folder / "video.mp4").exists(),
             }

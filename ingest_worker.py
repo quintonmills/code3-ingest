@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from pydantic import BaseModel, Field
 
 from intro_builder import build_intro_video
+import quality_gate
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -156,6 +157,74 @@ def extract_transcript(model: WhisperModel, video_path: Path) -> str:
         if text:
             lines.append(f"[{format_timestamp(segment.start)}] {text}")
     return "\n".join(lines)
+
+
+def extract_timestamped_segments(
+    model: WhisperModel,
+    video_path: Path,
+) -> list[dict]:
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0 or not probe.stdout.strip():
+        return []
+
+    convert = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(video_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "s16le",
+            "-acodec",
+            "pcm_s16le",
+            "pipe:1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if convert.returncode != 0 or not convert.stdout:
+        raise RuntimeError("Could not extract audio for timestamped transcription")
+
+    audio = np.frombuffer(convert.stdout, dtype=np.int16).astype(np.float32)
+    audio /= 32768.0
+    segments, _ = model.transcribe(
+        audio,
+        beam_size=5,
+        vad_filter=True,
+    )
+    return [
+        {
+            "start": float(segment.start),
+            "end": float(segment.end),
+            "text": segment.text.strip(),
+        }
+        for segment in segments
+        if segment.text.strip()
+    ]
 
 
 def generate_package(
@@ -331,6 +400,49 @@ def ingest_single_url(url: str) -> None:
         if not raw_video.exists():
             raise RuntimeError("yt-dlp did not create raw.mp4")
 
+        _write_progress(staging, 3, 8, "Checking for third-party watermarks")
+        watermark_check = quality_gate.check_watermark(client, raw_video)
+        if watermark_check.has_third_party_watermark:
+            logger.warning(
+                "Rejected third-party watermark: %s",
+                watermark_check.watermark_reason,
+            )
+            import shutil
+            shutil.rmtree(staging)
+            return
+
+        _write_progress(staging, 4, 8, "Transcribing timestamped audio")
+        timestamped_segments = extract_timestamped_segments(whisper, raw_video)
+
+        duration_probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(raw_video),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if duration_probe.returncode != 0:
+            raise RuntimeError("Could not determine raw video duration")
+        total_duration = float(duration_probe.stdout.strip())
+
+        _write_progress(staging, 5, 8, "Detecting intro and outro trims")
+        trimmed_video = staging / "trimmed.mp4"
+        source_clip, quality_notes = quality_gate.detect_and_apply_trim(
+            client,
+            raw_video,
+            trimmed_video,
+            timestamped_segments,
+            total_duration,
+        )
+
         original_title = str(info.get("title") or "")
         original_description = str(info.get("description") or "")
         upload_date = str(info.get("upload_date") or "")
@@ -339,8 +451,9 @@ def ingest_single_url(url: str) -> None:
         channel = str(info.get("channel") or info.get("uploader") or "")
 
         final_video = staging / "video.mp4"
+        _write_progress(staging, 6, 8, "Building 10-second cold open")
         build_intro_video(
-            raw_video=raw_video,
+            raw_video=source_clip,
             final_video=final_video,
             title=original_title,
             caption=original_description,
@@ -352,6 +465,9 @@ def ingest_single_url(url: str) -> None:
             ),
         )
         raw_video.unlink(missing_ok=True)
+        if source_clip != raw_video:
+            source_clip.unlink(missing_ok=True)
+        trimmed_video.unlink(missing_ok=True)
 
         _write_progress(staging, 7, 8, "Transcribing and generating metadata")
         transcript = extract_transcript(whisper, final_video)
@@ -379,6 +495,7 @@ def ingest_single_url(url: str) -> None:
                     "title": package.title,
                     "description": description,
                     "tags": tags,
+                    "quality_notes": quality_notes,
                 },
                 indent=2,
             ),
@@ -389,6 +506,7 @@ def ingest_single_url(url: str) -> None:
     except Exception as exc:
         for raw in staging.glob("raw.*"):
             raw.unlink(missing_ok=True)
+        (staging / "trimmed.mp4").unlink(missing_ok=True)
         (staging / "progress.json").unlink(missing_ok=True)
         _write_error(staging, exc)
         logger.exception("Failed to process %s", url)

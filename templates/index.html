@@ -37,6 +37,17 @@
     .actions { display:flex; gap:8px; margin-top:12px; }
     .danger { color:#ff91a0; }
     .status { color:var(--muted); margin:0 0 12px; font-size:13px; }
+    .quality-pill {
+      display:inline-block;
+      margin:0 0 10px;
+      border:1px solid #334155;
+      border-radius:999px;
+      background:#172033;
+      color:#bfdbfe;
+      padding:5px 9px;
+      font-size:11px;
+      line-height:1.35;
+    }
     .progress { color:#93c5fd; margin:8px 0; font-size:13px; }
     .error { color:#ff91a0; margin:8px 0; font-size:13px; white-space:pre-wrap; }
     dialog {
@@ -89,6 +100,9 @@
         {% endif %}
         <div class="content">
           <div class="status">{{ state }}</div>
+          {% if state == "Ready for Preview" or state == "Approved" or state == "Uploaded" %}
+          <div class="quality-pill">Quality gate: {{ job.quality_notes }}</div>
+          {% endif %}
           {% if job.progress %}
           <div class="progress">
             Step {{ job.progress.step }} of {{ job.progress.total }} ·
