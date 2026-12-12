@@ -264,8 +264,14 @@ def generate_package(
                     "Create accurate, high-CTR YouTube metadata from the supplied "
                     "title, description, and timestamped transcript. Never invent facts. "
                     "Title and thumbnail_text must form a two-piece curiosity puzzle: "
-                    "do not repeat the same fact or subject. Title must be under 55 "
-                    "characters, front-load stakes and curiosity, and avoid demonetization "
+                    "do not repeat the same fact or subject. Titles must be declarative "
+                    "dramatic statements, never questions, and never end with '?'. "
+                    "Use a setup and consequence style similar to: "
+                    "'Woman Attacks BF on Airplane After Catching Him Cheat, "
+                    "Airport Police Didn't Plan On THIS Happening!' "
+                    "Do not copy the example. Title must be under 55 characters, "
+                    "front-load the person and inciting action, create stakes or surprise, "
+                    "and avoid demonetization "
                     "trigger words such as shooting, blood, kill, suicide, terrorist, bomb. "
                     "thumbnail_text must contain exactly 2 to 3 uppercase words creating "
                     "an emotional or curiosity gap. Ban these generic filler words: "
@@ -290,6 +296,14 @@ def generate_package(
     if package is None:
         raise RuntimeError("OpenAI did not return structured metadata")
     package.title = package.title.strip()[:55].rstrip()
+    if "?" in package.title:
+        package.title = (
+            package.title
+            .replace("?", "!")
+            .rstrip(" ")
+            .rstrip("!")
+            + "!"
+        )
     banned = {"BODYCAM", "FOOTAGE", "POLICE", "AIRPORT", "VIDEO", "CAUGHT"}
     thumbnail_words = [
         word
