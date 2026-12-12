@@ -46,7 +46,14 @@
         {% if job.progress %}<div class="progress">Step {{job.progress.step}}/{{job.progress.total}} · {{job.progress.percent}}% — {{job.progress.message}}</div>{% endif %}
         {% if job.error %}<div class="error">{{job.error}}</div>{% endif %}
         <h2 class="title">{{job.title}}</h2><div class="meta">{{job.description}}</div>
-        {% if state=="Failed" %}<div class="actions"><button class="danger" onclick="deleteJob('{{job.video_id}}')">Delete</button></div>{% endif %}
+        <div class="actions">
+          {% if state=="Ready" %}
+          <button class="primary" onclick="approveUpload('{{job.video_id}}')">Approve for Upload</button>
+          <button class="danger" onclick="deleteJob('{{job.video_id}}')">Reject &amp; Delete</button>
+          {% else %}
+          <button class="danger" onclick="deleteJob('{{job.video_id}}')">Delete</button>
+          {% endif %}
+        </div>
         </div>
       </article>
       {% endfor %}
@@ -92,6 +99,7 @@ document.querySelectorAll('.tab').forEach(button=>button.onclick=()=>{
 function zoomPreview(src){document.querySelector('#zoom-image').src=src;document.querySelector('#preview-dialog').showModal()}
 async function processVideo(){const input=document.querySelector('#youtube-url'),url=input.value.trim();if(!url)return input.focus();const r=await fetch('/api/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});const d=await r.json();if(!r.ok)return alert(d.detail||'Could not stage video');location.reload()}
 async function deleteJob(id){if(confirm('Delete this staged video?')){await fetch('/api/jobs/'+id+'/delete',{method:'POST'});location.reload()}}
+async function approveUpload(id){if(!confirm('Approve this rendered video for immediate YouTube upload?'))return;const r=await fetch('/api/jobs/'+id+'/approve',{method:'POST'});if(!r.ok){const d=await r.json();alert(d.detail||'Could not approve upload');return}location.reload()}
 async function runScout(){const b=document.querySelector('#scout-button');b.disabled=true;b.textContent='Scouting...';const r=await fetch('/api/agents/scout-now',{method:'POST'});await r.json();setTimeout(()=>{b.disabled=false;b.textContent='Run Scout Now';refreshAgent()},1500)}
 async function refreshAgent(){
  const r=await fetch('/api/agent-status');if(!r.ok)return;const d=await r.json();

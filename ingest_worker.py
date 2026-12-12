@@ -655,7 +655,6 @@ def _render_approved_draft(
             "source_url": draft.get("source_url", ""),
         }
         (staging / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        (staging / "approved.flag").touch()
         raw_video.unlink(missing_ok=True)
         trimmed_video.unlink(missing_ok=True)
         (staging / "draft_plan.json").unlink(missing_ok=True)
