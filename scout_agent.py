@@ -19,7 +19,7 @@ BLOCKED_PATH = CONFIG_DIR / "blocked_channels.json"
 ACTIVITY_PATH = CONFIG_DIR / "activity_log.json"
 SEARCH_URL = (
     "https://www.youtube.com/results?"
-    "search_query=airport&sp=CAMSAhAB"
+    "search_query=airport%20body%20cam&sp=CAISAhAB"
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -68,10 +68,12 @@ def _triage(client: OpenAI, title: str, description: str, channel: str) -> bool:
         model="gpt-4o-mini",
         messages=[
             {"role": "system", "content": (
-                "Determine whether the candidate is genuine airport or aviation "
-                "law-enforcement, police, security, TSA, or bodycam/dashcam footage "
-                "involving an airport. Reject unrelated travel, aviation, news, "
-                "animation, compilation, prank, or entertainment videos."
+                "Determine whether the candidate is genuine POV bodycam or dashcam "
+                "footage at an airport. Accept encounters involving lawful arrests "
+                "or citations for trespass after warning or disorderly conduct. "
+                "Reject documentaries, news reports, narrated compilations, CCTV-only "
+                "videos, reenactments, pranks, travel clips, TSA screening footage "
+                "without an arrest encounter, and unrelated aviation entertainment."
             )},
             {"role": "user", "content": (
                 f"Title: {title}\nDescription: {description[:3000]}\nChannel: {channel}"
@@ -107,6 +109,10 @@ def run_scout_once() -> dict:
         with yt_dlp.YoutubeDL(options) as ydl:
             result = ydl.extract_info(SEARCH_URL, download=False)
         candidates = list((result or {}).get("entries") or [])
+        candidates.sort(
+            key=lambda candidate: int(candidate.get("view_count") or 0),
+            reverse=True,
+        )
     except Exception as exc:
         append_activity(f"Scout search failed: {type(exc).__name__}: {exc}")
         return {"ok": False, "error": str(exc)}

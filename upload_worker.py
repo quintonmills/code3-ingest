@@ -15,6 +15,15 @@ PROFILE_DIR = BASE_DIR / "chrome_profile"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("upload")
 
+FIXED_TAGS = (
+    "#bodycam#bodycamfootage#policebodycam"
+    "#arrest#airportbodycam#airport"
+)
+FIXED_TAG_LINE = (
+    "#bodycam#bodycamfootage#policebodycam"
+    "#arrest#airportbodycam#airport"
+)
+
 
 def get_locator(page: Page, selectors: list[str]):
     for selector in selectors:
@@ -89,18 +98,7 @@ def build_upload_description(meta: dict) -> str:
     title = str(meta.get("title") or "").strip()
     summary = str(meta.get("description") or "").split("\n\n", 1)[0].strip()
     hook = f"{title}. {summary}".strip()
-
-    raw_tags = str(meta.get("tags") or "")
-    hashtags = []
-    for tag in raw_tags.split(","):
-        cleaned = "".join(
-            character
-            for character in tag.strip()
-            if character.isalnum()
-        )
-        if cleaned:
-            hashtags.append("#" + cleaned)
-    tag_line = " ".join(hashtags[:8])
+    tag_line = FIXED_TAG_LINE
 
     if tag_line:
         opening_limit = max(20, 180 - len(tag_line) - 2)
@@ -221,7 +219,7 @@ def upload_job(page: Page, folder: Path, meta: dict) -> None:
             "ytcp-form-input-container[form-input-id='tags'] input",
             "input[aria-label='Tags']",
         ],
-        str(meta["tags"])[:450],
+        FIXED_TAGS[:450],
     )
 
     for _ in range(3):

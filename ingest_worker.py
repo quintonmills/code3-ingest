@@ -23,6 +23,11 @@ STAGING_DIR = BASE_DIR / "staging"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ingest")
 
+FIXED_TAGS = (
+    "#bodycam#bodycamfootage#policebodycam"
+    "#arrest#airportbodycam#airport"
+)
+
 
 class VideoPackage(BaseModel):
     title: str = Field(max_length=55)
@@ -280,6 +285,7 @@ def generate_package(
     if len(thumbnail_words) < 2:
         thumbnail_words = ["HE", "KNOWS"]
     package.thumbnail_text = " ".join(thumbnail_words[:3])
+    package.tags = FIXED_TAGS
     return package
 
 
@@ -516,7 +522,7 @@ def prepare_draft(url: str) -> None:
             package.narration_script = "This airport encounter unfolded without warning. Watch what happens next."
         chapters = package.chapters or ["00:00 Introduction", "02:15 Main footage", "04:30 Details"]
         description = package.description.strip() + "\n\nChapters\n" + "\n".join(chapters) + "\n\nEducational and documentary commentary; not affiliated with any agency."
-        tags = ", ".join(tag.strip() for tag in package.tags.split(",") if tag.strip())[:450]
+        tags = FIXED_TAGS
         draft = {
             "title": package.title,
             "description": description,
@@ -577,9 +583,10 @@ def render_approved_draft(
             box = visual_plan.blur_box
             filter_complex = (
                 "[0:v]split=2[base][region];"
-                f"[region]crop=iw*{box.w:.4f}:ih*{box.h:.4f}:"
-                f"iw*{box.x:.4f}:ih*{box.y:.4f},boxblur=18:1[blur];"
-                f"[base][blur]overlay=iw*{box.x:.4f}:ih*{box.y:.4f}[v]"
+                f"[region]crop=w='iw*{box.w:.4f}':h='ih*{box.h:.4f}':"
+                f"x='iw*{box.x:.4f}':y='ih*{box.y:.4f}',boxblur=18:1[blur];"
+                f"[base][blur]overlay=x='main_w*{box.x:.4f}':"
+                f"y='main_h*{box.y:.4f}'[v]"
             )
         elif action == "crop_bottom":
             pct = max(0.05, min(float(visual_plan.crop_bottom_pct), 0.25))
@@ -623,7 +630,7 @@ def render_approved_draft(
         meta = {
             "title": title,
             "description": description,
-            "tags": draft.get("tags", ""),
+            "tags": FIXED_TAGS,
             "quality_notes": "Human-approved pre-render draft",
             "channel": draft.get("channel", ""),
             "source_url": draft.get("source_url", ""),
