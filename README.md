@@ -41,6 +41,13 @@ The **Agent Dashboard** tab is for manual Scout discovery and pre-render review:
 
 Scout never runs in the background or from a timer.
 
+The Agent Dashboard activity feed refreshes every second. It shows download byte
+counts for each stream, transcription progress, and streamed OpenAI triage,
+metadata, and trim output. Updates are throttled and represent data received by
+the application, not individual network bytes or the model's internal timing.
+The latest update for each stage is retained in `agent_config/activity_log.json`,
+including generated text.
+
 ### Scout Scope
 
 Scout uses the broad query **`airport body cam`** and YouTube filters for videos uploaded today, sorted by popularity.

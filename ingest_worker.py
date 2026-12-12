@@ -6,6 +6,7 @@ import subprocess
 import fcntl
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -184,6 +185,7 @@ def extract_transcript(model: WhisperModel, video_path: Path) -> str:
 def extract_timestamped_segments(
     model: WhisperModel,
     video_path: Path,
+    report: Callable[[str, str, bool], None] | None = None,
 ) -> list[dict]:
     probe = subprocess.run(
         [
@@ -238,15 +240,20 @@ def extract_timestamped_segments(
         beam_size=5,
         vad_filter=True,
     )
-    return [
-        {
+    results = []
+    for segment in segments:
+        if not segment.text.strip():
+            continue
+        results.append({
             "start": float(segment.start),
             "end": float(segment.end),
             "text": segment.text.strip(),
-        }
-        for segment in segments
-        if segment.text.strip()
-    ]
+        })
+        if report:
+            report("transcription", f"Transcribing: reached {format_timestamp(segment.end)}", False)
+    if report:
+        report("transcription", f"Transcription finished: {len(results)} segments.", True)
+    return results
 
 
 def generate_package(
@@ -254,8 +261,11 @@ def generate_package(
     original_title: str,
     original_description: str,
     transcript: str,
+    report: Callable[[str, str, bool], None] | None = None,
 ) -> VideoPackage:
-    response = client.beta.chat.completions.parse(
+    if report:
+        report("metadata", "OpenAI metadata: waiting for response.", True)
+    with client.beta.chat.completions.stream(
         model="gpt-4o-mini",
         messages=[
             {
@@ -267,8 +277,8 @@ def generate_package(
                     "do not repeat the same fact or subject. Titles must be declarative "
                     "dramatic statements, never questions, and never end with '?'. "
                     "Use a setup and consequence style similar to: "
-                    "'Woman Attacks BF on Airplane After Catching Him Cheat, "
-                    "Airport Police Didn't Plan On THIS Happening!' "
+                    "Woman Attacks BF on Airplane After Catching Him Cheat"
+                    "Airport Police Didn't Plan On THIS Happening!"
                     "Do not copy the example. Title must be under 55 characters, "
                     "front-load the person and inciting action, create stakes or surprise, "
                     "and avoid demonetization "
@@ -291,7 +301,16 @@ def generate_package(
         ],
         response_format=VideoPackage,
         temperature=0.2,
-    )
+    ) as stream:
+        content = ""
+        for event in stream:
+            if event.type == "content.delta":
+                content += event.delta
+                if report:
+                    report("metadata", f"OpenAI metadata output:\n{content}", False)
+        response = stream.get_final_completion()
+        if report and content:
+            report("metadata", f"OpenAI metadata output:\n{content}", True)
     package = response.choices[0].message.parsed
     if package is None:
         raise RuntimeError("OpenAI did not return structured metadata")
@@ -487,7 +506,7 @@ def _extract_preview_screenshots(raw_video: Path, staging: Path) -> None:
     capture.release()
 
 
-def _prepare_draft(url: str) -> None:
+def _prepare_draft(url: str, report: Callable[[str, str, bool], None] | None = None) -> None:
     match = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
     video_id = match.group(1) if match else ""
     if not video_id:
@@ -499,6 +518,8 @@ def _prepare_draft(url: str) -> None:
                      "approved.flag", "draft_plan.json", "error.json"):
             (staging / name).unlink(missing_ok=True)
         _write_progress(staging, 1, 5, "Inspecting YouTube metadata")
+        if report:
+            report("inspect", "Loading models and inspecting YouTube metadata.", True)
         whisper, client = _get_runtime_models()
         with yt_dlp.YoutubeDL({
             "quiet": True, "no_warnings": True, "noplaylist": True,
@@ -520,11 +541,29 @@ def _prepare_draft(url: str) -> None:
 
         _write_progress(staging, 2, 5, "Downloading raw video")
         raw_video = staging / "raw.mp4"
+        def download_progress(status: dict) -> None:
+            if not report:
+                return
+            if status.get("status") == "downloading":
+                downloaded = status.get("downloaded_bytes") or 0
+                total = status.get("total_bytes") or status.get("total_bytes_estimate")
+                size = f"{downloaded:,} / {total:,} bytes" if total else f"{downloaded:,} bytes"
+                speed = status.get("speed")
+                rate = f" at {speed:,.0f} bytes/s" if speed else ""
+                report("download", f"Downloading stream: {size}{rate}", False)
+            elif status.get("status") == "finished":
+                downloaded = status.get("downloaded_bytes") or status.get("total_bytes")
+                size = f" ({downloaded:,} bytes)" if downloaded else ""
+                report("download", f"Download stream finished{size}; merging or processing if needed.", True)
+
+        if report:
+            report("download", "Starting video download.", True)
         with yt_dlp.YoutubeDL({
             "format": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
             "merge_output_format": "mp4",
             "outtmpl": str(staging / "raw.%(ext)s"),
             "noplaylist": True, "quiet": True, "no_warnings": True,
+            "progress_hooks": [download_progress],
         }) as ydl:
             ydl.extract_info(url, download=True)
         if not raw_video.exists():
@@ -535,16 +574,22 @@ def _prepare_draft(url: str) -> None:
             raise RuntimeError("yt-dlp did not create raw.mp4")
 
         _write_progress(staging, 3, 5, "Extracting inspection screenshots")
+        if report:
+            report("screenshots", "Extracting inspection screenshots.", True)
         _extract_preview_screenshots(raw_video, staging)
         _write_progress(staging, 4, 5, "Transcribing and drafting metadata")
-        timestamped_segments = extract_timestamped_segments(whisper, raw_video)
+        if report:
+            report("transcription", "Extracting audio and starting transcription.", True)
+        timestamped_segments = extract_timestamped_segments(whisper, raw_video, report)
         transcript = "\n".join(
             f"[{format_timestamp(float(s['start']))}] {s['text']}"
             for s in timestamped_segments
         )
-        package = generate_package(client, original_title, original_description, transcript)
+        package = generate_package(client, original_title, original_description, transcript, report)
+        if report:
+            report("trim", "OpenAI is analyzing trim boundaries.", True)
         trim_start, trim_end = quality_gate.detect_trim_boundaries(
-            client, timestamped_segments, _probe_duration(raw_video)
+            client, timestamped_segments, _probe_duration(raw_video), report
         )
         if not package.narration_script:
             package.narration_script = "This airport encounter unfolded without warning. Watch what happens next."
@@ -566,6 +611,8 @@ def _prepare_draft(url: str) -> None:
         (staging / "draft_plan.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
         (staging / "progress.json").unlink(missing_ok=True)
         logger.info("Prepared approval draft %s", video_id)
+        if report:
+            report("draft", "Draft ready for approval.", True)
     except Exception as exc:
         (staging / "progress.json").unlink(missing_ok=True)
         _write_error(staging, exc)
@@ -573,9 +620,11 @@ def _prepare_draft(url: str) -> None:
         raise
 
 
-def prepare_draft(url: str) -> None:
+def prepare_draft(url: str, report: Callable[[str, str, bool], None] | None = None) -> None:
+    if report:
+        report("queue", "Waiting for the processing lock.", True)
     with exclusive_processing():
-        _prepare_draft(url)
+        _prepare_draft(url, report)
 
 
 def ingest_single_url(url: str) -> None:

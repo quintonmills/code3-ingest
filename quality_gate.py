@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 import cv2
 from openai import OpenAI
@@ -43,13 +44,14 @@ def detect_trim_boundaries(
     client: OpenAI,
     segments: list[dict],
     total_duration: float,
+    report: Callable[[str, str, bool], None] | None = None,
 ) -> tuple[float, float | None]:
     transcript = "\n".join(
         f"[{float(s.get('start', 0)):.2f}-{float(s.get('end', 0)):.2f}] "
         f"{str(s.get('text', '')).strip()}"
         for s in segments
     )
-    response = client.beta.chat.completions.parse(
+    with client.beta.chat.completions.stream(
         model="gpt-4o-mini",
         messages=[
             {"role": "system", "content": (
@@ -63,7 +65,16 @@ def detect_trim_boundaries(
         ],
         response_format=TrimBoundaries,
         temperature=0.0,
-    )
+    ) as stream:
+        content = ""
+        for event in stream:
+            if event.type == "content.delta":
+                content += event.delta
+                if report:
+                    report("trim", f"OpenAI trim output:\n{content}", False)
+        response = stream.get_final_completion()
+        if report and content:
+            report("trim", f"OpenAI trim output:\n{content}", True)
     decision = response.choices[0].message.parsed
     if decision is None:
         return 0.0, None

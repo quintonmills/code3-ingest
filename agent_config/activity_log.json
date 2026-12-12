@@ -34,5 +34,107 @@
     "message": "Manual Scout finished. Staged 2 candidate(s).",
     "video_id": "",
     "channel": ""
+  },
+  {
+    "timestamp": "2026-12-12T21:33:48.223266+00:00",
+    "message": "Manual Scout started.",
+    "video_id": "",
+    "channel": ""
+  },
+  {
+    "timestamp": "2026-12-12T21:33:49.758941+00:00",
+    "message": "Triaging one candidate.",
+    "video_id": "13lQ0ZSfHdE",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T21:33:51.834737+00:00",
+    "message": "Candidate rejected by topic triage.",
+    "video_id": "13lQ0ZSfHdE",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T21:33:51.835806+00:00",
+    "message": "Triaging one candidate.",
+    "video_id": "rdVDm_KmQYY",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T21:33:52.877916+00:00",
+    "message": "Candidate rejected by topic triage.",
+    "video_id": "rdVDm_KmQYY",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T21:33:52.879289+00:00",
+    "message": "Triaging one candidate.",
+    "video_id": "iiao-4Lp45k",
+    "channel": "Police On Scene"
+  },
+  {
+    "timestamp": "2026-12-12T21:33:54.129439+00:00",
+    "message": "Stage 1 draft queued.",
+    "video_id": "iiao-4Lp45k",
+    "channel": "Police On Scene"
+  },
+  {
+    "timestamp": "2026-12-12T21:35:54.773726+00:00",
+    "message": "Triaging one candidate.",
+    "video_id": "wFgswxNvLIg",
+    "channel": "Bodycam C4 and NYDETECTIVE"
+  },
+  {
+    "timestamp": "2026-12-12T21:35:55.814829+00:00",
+    "message": "Stage 1 draft queued.",
+    "video_id": "wFgswxNvLIg",
+    "channel": "Bodycam C4 and NYDETECTIVE"
+  },
+  {
+    "timestamp": "2026-12-12T21:38:35.516692+00:00",
+    "message": "Manual Scout finished. Staged 2 candidate(s).",
+    "video_id": "",
+    "channel": ""
+  },
+  {
+    "timestamp": "2026-12-12T21:43:33.252315+00:00",
+    "message": "Manual Scout started.",
+    "video_id": "",
+    "channel": ""
+  },
+  {
+    "timestamp": "2026-12-12T21:43:34.480665+00:00",
+    "message": "Triaging one candidate.",
+    "video_id": "13lQ0ZSfHdE",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T21:43:36.578810+00:00",
+    "message": "Candidate rejected by topic triage.",
+    "video_id": "13lQ0ZSfHdE",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T21:43:36.581153+00:00",
+    "message": "Triaging one candidate.",
+    "video_id": "rdVDm_KmQYY",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T21:43:37.939044+00:00",
+    "message": "Candidate rejected by topic triage.",
+    "video_id": "rdVDm_KmQYY",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T21:43:37.941158+00:00",
+    "message": "Triaging one candidate.",
+    "video_id": "JhRufABvrC4",
+    "channel": "Police On Scene"
+  },
+  {
+    "timestamp": "2026-12-12T21:43:39.036523+00:00",
+    "message": "Stage 1 draft queued.",
+    "video_id": "JhRufABvrC4",
+    "channel": "Police On Scene"
   }
 ]

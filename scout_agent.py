@@ -1,8 +1,14 @@
 import argparse
+import fcntl
 import json
 import logging
 import os
+import tempfile
+import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 import yt_dlp
 from dotenv import load_dotenv
@@ -50,21 +56,56 @@ def initialize_config() -> None:
             _write_json(path, [])
 
 
-def append_activity(message: str, video_id: str = "", channel: str = "") -> None:
+def append_activity(
+    message: str, video_id: str = "", channel: str = "", event_id: str = ""
+) -> None:
     initialize_config()
-    entries = _read_list(ACTIVITY_PATH)
-    from datetime import datetime, timezone
-    entries.append({
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "message": message,
-        "video_id": video_id,
-        "channel": channel,
-    })
-    _write_json(ACTIVITY_PATH, entries[-1000:])
+    with (CONFIG_DIR / ".activity.lock").open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        entries = _read_list(ACTIVITY_PATH)
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "message": message,
+            "video_id": video_id,
+            "channel": channel,
+        }
+        if event_id:
+            entry["event_id"] = event_id
+            entries = [item for item in entries if item.get("event_id") != event_id]
+        entries.append(entry)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=CONFIG_DIR, delete=False
+            ) as temp:
+                temp_path = Path(temp.name)
+                json.dump(entries[-1000:], temp, indent=2)
+            os.replace(temp_path, ACTIVITY_PATH)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
 
 
-def _triage(client: OpenAI, title: str, description: str, channel: str) -> bool:
-    response = client.beta.chat.completions.parse(
+def activity_reporter(video_id: str, channel: str) -> Callable[[str, str, bool], None]:
+    run_id = uuid.uuid4().hex
+    last_write = {}
+
+    def report(key: str, message: str, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - last_write.get(key, 0) < 0.5:
+            return
+        append_activity(message, video_id, channel, f"{run_id}:{key}")
+        last_write[key] = now
+
+    return report
+
+
+def _triage(
+    client: OpenAI, title: str, description: str, channel: str,
+    report: Callable[[str, str, bool], None],
+) -> bool:
+    report("triage", "OpenAI triage: waiting for response.", True)
+    with client.beta.chat.completions.stream(
         model="gpt-4o-mini",
         messages=[
             {"role": "system", "content": (
@@ -81,7 +122,15 @@ def _triage(client: OpenAI, title: str, description: str, channel: str) -> bool:
         ],
         response_format=AirportTriage,
         temperature=0.0,
-    )
+    ) as stream:
+        content = ""
+        for event in stream:
+            if event.type == "content.delta":
+                content += event.delta
+                report("triage", f"OpenAI triage output:\n{content}", False)
+        response = stream.get_final_completion()
+        if content:
+            report("triage", f"OpenAI triage output:\n{content}", True)
     result = response.choices[0].message.parsed
     return bool(result and result.is_genuine_airport_law_enforcement)
 
@@ -106,6 +155,7 @@ def run_scout_once() -> dict:
     }
     candidates = []
     try:
+        append_activity("Searching YouTube for candidates.")
         with yt_dlp.YoutubeDL(options) as ydl:
             result = ydl.extract_info(SEARCH_URL, download=False)
         candidates = list((result or {}).get("entries") or [])
@@ -113,6 +163,7 @@ def run_scout_once() -> dict:
             key=lambda candidate: int(candidate.get("view_count") or 0),
             reverse=True,
         )
+        append_activity(f"Search returned {len(candidates)} candidate(s).")
     except Exception as exc:
         append_activity(f"Scout search failed: {type(exc).__name__}: {exc}")
         return {"ok": False, "error": str(exc)}
@@ -130,7 +181,13 @@ def run_scout_once() -> dict:
         title = str(candidate.get("title") or "").strip()
         description = str(candidate.get("description") or "").strip()
         append_activity("Triaging one candidate.", video_id, channel)
-        if not _triage(client, title, description, channel):
+        report = activity_reporter(video_id, channel)
+        try:
+            accepted = _triage(client, title, description, channel, report)
+        except Exception as exc:
+            append_activity(f"Candidate triage failed: {type(exc).__name__}: {exc}", video_id, channel)
+            continue
+        if not accepted:
             append_activity("Candidate rejected by topic triage.", video_id, channel)
             continue
         url = candidate.get("url") or f"https://www.youtube.com/watch?v={video_id}"
@@ -138,7 +195,7 @@ def run_scout_once() -> dict:
         _write_json(SEEN_PATH, sorted(seen))
         append_activity("Stage 1 draft queued.", video_id, channel)
         try:
-            prepare_draft(url)
+            prepare_draft(url, report)
         except Exception as exc:
             append_activity(
                 f"Stage 1 draft failed: {type(exc).__name__}: {exc}",
