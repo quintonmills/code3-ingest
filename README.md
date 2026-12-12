@@ -1,25 +1,59 @@
 # Code3 Ingest
 
-Code3 Ingest is a local YouTube content preparation and publishing tool. It downloads a YouTube video, inspects and edits the footage, transcribes and generates metadata with OpenAI, creates a thumbnail and a short AI-generated cold open, and prepares the result for human approval in a web dashboard.
+Code3 Ingest is a local YouTube content preparation and publishing tool. It discovers airport bodycam candidates manually, prepares them in two stages, presents source screenshots and AI-generated copy for human approval, creates a final thumbnail and cold open, and only then prepares the video for a separate human upload approval.
 
-After approval, a Playwright browser worker can publish the video publicly through YouTube Studio.
+The upload worker never publishes a video without an explicit approval marked from the **Pipeline & Queue** view.
 
 > [!WARNING]
 > The upload step is immediate and public. Only approve a video after reviewing the preview, 10-second intro, audio, thumbnail, title, description, and tags.
 
 ## Features
 
-- Web dashboard for ingesting YouTube URLs and reviewing staged jobs
+- Pipeline and Agent Dashboard views
+- Manual Airport Bodycam Scout
+- Broad YouTube search for `"airport body cam"` with Today and Popularity filters
+- Sequential candidate triage and processing
+- Three full-resolution source screenshots for pre-render review
 - `yt-dlp` download of the original YouTube video
-- Third-party watermark detection
+- No automatic watermark rejection; every discovered candidate is staged for human inspection
 - Local faster-whisper transcription
 - Intro/outro and post-production content detection
 - AI-generated 10-second cold open with synthesized voice
 - AI-generated title, description, chapters, tags, and thumbnail text
 - Automatically selected and styled thumbnail
-- Approval, retry, delete, and status polling
+- Separate pre-render, post-render, and upload approval stages
+- Delete controls for every Pipeline job state
 - Automated YouTube Studio upload using a persistent Chromium profile
 - Progress and error details stored beside each staged video
+
+## Agent Dashboard
+
+![Agent Dashboard](docs/assets/agent-dashboard.png)
+
+The **Agent Dashboard** tab is for manual Scout discovery and pre-render review:
+
+1. Click **Run Scout Now**.
+2. Scout searches YouTube for airport bodycam results, skips seen videos and blocked channels, and triages candidates sequentially.
+3. Genuine POV airport law-enforcement encounters are downloaded to `staging/<video_id>/`.
+4. Scout generates one or more draft packages and displays them in the **Pre-Render Approval Queue**.
+5. Review the three screenshots, title, description, narration script, and optional natural-language visual edit.
+6. Choose **Approve & Render Video** or **Reject & Delete**.
+
+Scout never runs in the background or from a timer.
+
+### Scout Scope
+
+Scout uses the broad query **`airport body cam`** and YouTube filters for videos uploaded today, sorted by popularity.
+
+It prioritizes genuine POV bodycam or dashcam footage involving airport encounters such as trespass after warning or disorderly conduct. It rejects documentaries, news reports, narrated compilations, CCTV-only footage, reenactments, pranks, travel clips, and unrelated aviation entertainment.
+
+### Fixed Tags
+
+Metadata uses this fixed tag set for every video:
+
+```text
+#bodycam#bodycamfootage#policebodycam#arrest#airportbodycam#airport
+```
 
 ## Requirements
 
@@ -85,36 +119,56 @@ Start the dashboard and upload worker:
 Then:
 
 1. Open [http://127.0.0.1:8000](http://127.0.0.1:8000).
-2. Paste a YouTube video URL and choose **Process Video**.
-3. Watch the job progress through download, transcription, editing, metadata generation, and thumbnail creation.
-4. Preview the staged video and generated metadata.
-5. Approve and publish only after confirming the result.
+2. Use **Pipeline & Queue** for direct URLs and all staged jobs.
+3. Use **Agent Dashboard** for the manual Scout and pre-render approvals.
+4. Watch Stage 1 create screenshots and a draft package without starting FFmpeg.
+5. Review and approve the draft to enter Stage 2.
+6. Review the rendered video and metadata in **Pipeline & Queue**.
+7. Choose **Approve for Upload** to mark it for YouTube publication, or **Reject & Delete** to remove it.
 
-The browser worker checks `staging/` every 10 seconds for approved jobs.
+The browser worker checks `staging/` every 10 seconds, but it uploads only folders containing `approved.flag`.
 
 ## Processing Pipeline
 
-For each YouTube video ID, the system creates `staging/<video_id>/` and:
+For each YouTube video ID, the system creates `staging/<video_id>/`.
+
+### Stage 1: Draft
 
 1. Reads source metadata.
-2. Downloads the original video with `yt-dlp`.
-3. Rejects footage containing detected third-party creator branding or watermarks.
+2. Downloads `raw.mp4` with `yt-dlp`.
+3. Extracts screenshots at 15%, 50%, and 85% of the source duration.
 4. Transcribes timestamped audio locally with faster-whisper.
-5. Detects unwanted opening, closing, or post-production segments and trims them.
-6. Generates and renders a 10-second cold open with OpenAI text and speech.
-7. Transcribes the final video and generates title, description, chapters, and tags.
-8. Builds a thumbnail and prepares the job for approval.
+5. Generates title, description, chapters, tags, thumbnail text, narration, and trim boundaries.
+6. Saves `draft_plan.json` and stops before FFmpeg rendering.
+
+Stage 1 never rejects a video for a watermark. Watermarks are inspected only by the human reviewer.
+
+### Stage 2: Render
+
+1. Applies a human-edited title, description, narration, and optional visual-edit instruction.
+2. Trims the source to the detected boundaries.
+3. Applies an optional blur or bottom-crop visual edit.
+4. Synthesizes the approved narration with OpenAI TTS.
+5. Builds the cold open and final `1920x1080` MP4.
+6. Builds the thumbnail and metadata.
+7. Places the completed video in the Pipeline **Ready** state without automatically creating `approved.flag`.
+
+### Upload Approval
+
+No upload begins until the human clicks **Approve for Upload** in **Pipeline & Queue**. The worker then uploads the approved job sequentially through YouTube Studio.
 
 ## Staged Files
 
 Each job in `staging/<video_id>/` may contain:
 
-- `raw.mp4` - downloaded source before processing
+- `raw.mp4` - downloaded source before Stage 2
+- `preview_1.jpg`, `preview_2.jpg`, `preview_3.jpg` - human-review screenshots
+- `draft_plan.json` - Stage 1 metadata and trim plan awaiting pre-render approval
 - `video.mp4` - final preview and upload candidate
 - `thumbnail.jpg` - generated thumbnail
 - `meta.json` - title, description, tags, chapters, and quality notes
 - `progress.json` - current processing status
-- `approved.flag` - approval marker used by the upload worker
+- `approved.flag` - explicit Pipeline upload approval marker
 - `error.json` - processing or upload error details
 - `upload_error.png` - screenshot captured after an upload failure
 
@@ -134,10 +188,16 @@ Run the upload worker:
 .venv/bin/python upload_worker.py
 ```
 
-Process a video directly:
+Prepare a draft directly:
 
 ```bash
-.venv/bin/python -c "from ingest_worker import ingest_single_url; ingest_single_url('https://www.youtube.com/watch?v=VIDEO_ID')"
+.venv/bin/python -c "from ingest_worker import prepare_draft; prepare_draft('https://www.youtube.com/watch?v=VIDEO_ID')"
+```
+
+Run the manual Scout:
+
+```bash
+.venv/bin/python scout_agent.py --run-now
 ```
 
 ## Logs
@@ -155,7 +215,8 @@ Processing errors are also stored in `staging/<video_id>/error.json`. Upload fai
 
 - `dashboard.py` - FastAPI dashboard and job API
 - `templates/index.html` - approval dashboard interface
-- `ingest_worker.py` - download, transcription, metadata, and thumbnail pipeline
+- `scout_agent.py` - manual airport bodycam discovery and triage
+- `ingest_worker.py` - two-stage download, transcription, metadata, and thumbnail pipeline
 - `intro_builder.py` - cold-open script, voice, and video assembly
 - `quality_gate.py` - watermark and intro/outro quality checks
 - `upload_worker.py` - approved-job polling and YouTube Studio automation
