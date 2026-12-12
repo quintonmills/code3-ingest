@@ -84,6 +84,37 @@ def save_upload_error(folder: Path, exc: Exception, page: Page) -> None:
         logger.exception("Could not save upload error screenshot")
 
 
+def build_upload_description(meta: dict) -> str:
+    title = str(meta.get("title") or "").strip()
+    summary = str(meta.get("description") or "").split("\n\n", 1)[0].strip()
+    hook = f"{title}. {summary}".strip()
+
+    raw_tags = str(meta.get("tags") or "")
+    hashtags = []
+    for tag in raw_tags.split(","):
+        cleaned = "".join(
+            character
+            for character in tag.strip()
+            if character.isalnum()
+        )
+        if cleaned:
+            hashtags.append("#" + cleaned)
+    tag_line = " ".join(hashtags[:8])
+
+    if tag_line:
+        opening_limit = max(20, 180 - len(tag_line) - 2)
+        opening = hook[:opening_limit].rstrip()
+        if len(opening) == opening_limit:
+            opening = opening.rsplit(" ", 1)[0].rstrip()
+        description = f"{opening}\n\n{tag_line}"
+    else:
+        description = hook
+    description = description[:180].rstrip()
+    if len(description) < 180:
+        description = description + (" " * (180 - len(description)))
+    return description
+
+
 def upload_job(page: Page, folder: Path, meta: dict) -> None:
     video = folder / "video.mp4"
     thumbnail = folder / "thumbnail.jpg"
@@ -151,7 +182,7 @@ def upload_job(page: Page, folder: Path, meta: dict) -> None:
             "textarea[aria-label='Description']",
             "#description-textarea",
         ],
-        str(meta["description"]),
+        build_upload_description(meta),
     )
 
     thumb_input = get_locator(
