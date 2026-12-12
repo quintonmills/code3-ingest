@@ -1,8 +1,10 @@
 import argparse
+import fcntl
 import json
 import logging
 import shutil
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -12,8 +14,20 @@ from playwright.sync_api import Page, sync_playwright
 BASE_DIR = Path(__file__).resolve().parent
 STAGING_DIR = BASE_DIR / "staging"
 PROFILE_DIR = BASE_DIR / "chrome_profile"
+PROCESS_LOCK_PATH = BASE_DIR / ".processing.lock"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("upload")
+
+
+@contextmanager
+def exclusive_processing():
+    PROCESS_LOCK_PATH.touch(exist_ok=True)
+    with PROCESS_LOCK_PATH.open("a+") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 FIXED_TAGS = (
     "#bodycam#bodycamfootage#policebodycam"
@@ -316,9 +330,10 @@ def main() -> None:
                         continue
                     try:
                         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                        upload_job(page, folder, meta)
-                        shutil.rmtree(folder)
-                        logger.info("Published approved video %s", folder.name)
+                        with exclusive_processing():
+                            upload_job(page, folder, meta)
+                            shutil.rmtree(folder)
+                            logger.info("Published approved video %s", folder.name)
                     except Exception as exc:
                         save_upload_error(folder, exc, page)
                         logger.exception("Approved upload failed for %s", folder.name)

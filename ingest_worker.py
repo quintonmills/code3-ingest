@@ -3,6 +3,8 @@ import logging
 import os
 import re
 import subprocess
+import fcntl
+from contextlib import contextmanager
 from pathlib import Path
 
 import cv2
@@ -20,6 +22,7 @@ import quality_gate
 
 BASE_DIR = Path(__file__).resolve().parent
 STAGING_DIR = BASE_DIR / "staging"
+PROCESS_LOCK_PATH = BASE_DIR / ".processing.lock"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ingest")
 
@@ -27,6 +30,17 @@ FIXED_TAGS = (
     "#bodycam#bodycamfootage#policebodycam"
     "#arrest#airportbodycam#airport"
 )
+
+
+@contextmanager
+def exclusive_processing():
+    PROCESS_LOCK_PATH.touch(exist_ok=True)
+    with PROCESS_LOCK_PATH.open("a+") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 class VideoPackage(BaseModel):
@@ -459,7 +473,7 @@ def _extract_preview_screenshots(raw_video: Path, staging: Path) -> None:
     capture.release()
 
 
-def prepare_draft(url: str) -> None:
+def _prepare_draft(url: str) -> None:
     match = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
     video_id = match.group(1) if match else ""
     if not video_id:
@@ -545,11 +559,16 @@ def prepare_draft(url: str) -> None:
         raise
 
 
+def prepare_draft(url: str) -> None:
+    with exclusive_processing():
+        _prepare_draft(url)
+
+
 def ingest_single_url(url: str) -> None:
     prepare_draft(url)
 
 
-def render_approved_draft(
+def _render_approved_draft(
     video_id: str,
     title: str,
     description: str,
@@ -647,3 +666,20 @@ def render_approved_draft(
         _write_error(staging, exc)
         logger.exception("Failed to render approved draft %s", video_id)
         raise
+
+
+def render_approved_draft(
+    video_id: str,
+    title: str,
+    description: str,
+    narration_script: str,
+    edit_instruction: str,
+) -> None:
+    with exclusive_processing():
+        _render_approved_draft(
+            video_id,
+            title,
+            description,
+            narration_script,
+            edit_instruction,
+        )

@@ -129,6 +129,7 @@ def run_scout_once() -> dict:
             continue
         title = str(candidate.get("title") or "").strip()
         description = str(candidate.get("description") or "").strip()
+        append_activity("Triaging one candidate.", video_id, channel)
         if not _triage(client, title, description, channel):
             append_activity("Candidate rejected by topic triage.", video_id, channel)
             continue
