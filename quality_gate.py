@@ -26,6 +26,94 @@ class TrimBoundaries(BaseModel):
     trim_reason: str
 
 
+class VisualBlurBox(BaseModel):
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    w: float = Field(ge=0.0, le=1.0)
+    h: float = Field(ge=0.0, le=1.0)
+
+
+class VisualEditPlan(BaseModel):
+    action: str
+    blur_box: VisualBlurBox | None = None
+    crop_bottom_pct: float = Field(default=0.0, ge=0.0, le=0.25)
+
+
+def detect_trim_boundaries(
+    client: OpenAI,
+    segments: list[dict],
+    total_duration: float,
+) -> tuple[float, float | None]:
+    transcript = "\n".join(
+        f"[{float(s.get('start', 0)):.2f}-{float(s.get('end', 0)):.2f}] "
+        f"{str(s.get('text', '')).strip()}"
+        for s in segments
+    )
+    response = client.beta.chat.completions.parse(
+        model="gpt-4o-mini",
+        messages=[
+            {"role": "system", "content": (
+                "Detect post-production rival intro/outro boundaries. Never cut live "
+                "bodycam, dashcam, officer debrief, Miranda, or transport audio."
+            )},
+            {"role": "user", "content": (
+                f"Total duration: {total_duration:.2f}\nTimestamped transcript:\n"
+                f"{transcript[:22000]}"
+            )},
+        ],
+        response_format=TrimBoundaries,
+        temperature=0.0,
+    )
+    decision = response.choices[0].message.parsed
+    if decision is None:
+        return 0.0, None
+    start = max(0.0, min(float(decision.trim_start_sec), 25.0))
+    end = float(decision.trim_end_sec) if decision.trim_end_sec is not None else None
+    if end is not None and (end >= total_duration - 2.0 or end <= start):
+        end = None
+    return start, end
+
+
+def plan_visual_edit(
+    client: OpenAI,
+    preview_paths: list[Path],
+    instruction: str,
+) -> VisualEditPlan:
+    if not instruction.strip():
+        return VisualEditPlan(action="none")
+    content = [{"type": "text", "text": (
+        "Inspect the screenshots and follow this human edit instruction exactly: "
+        f"{instruction}\n"
+        "Return action=blur with normalized blur_box for a logo/text overlay, "
+        "action=crop_bottom with crop_bottom_pct for text along the bottom, "
+        "or action=none. blur_box coordinates are normalized from the top-left."
+    )}]
+    for preview_path in preview_paths[:3]:
+        content.append({
+            "type": "image_url",
+            "image_url": {
+                "url": "data:image/jpeg;base64,"
+                + base64.b64encode(Path(preview_path).read_bytes()).decode("ascii"),
+                "detail": "high",
+            },
+        })
+    response = client.beta.chat.completions.parse(
+        model="gpt-4o-mini",
+        messages=[
+            {"role": "system", "content": "Plan one practical visual edit for YouTube export."},
+            {"role": "user", "content": content},
+        ],
+        response_format=VisualEditPlan,
+        temperature=0.0,
+    )
+    result = response.choices[0].message.parsed
+    if result is None:
+        raise RuntimeError("OpenAI did not return a visual edit plan")
+    if result.action not in ("blur", "crop_bottom", "none"):
+        return VisualEditPlan(action="none")
+    return result
+
+
 def _encode_frame(video_path: Path, position: float) -> Path:
     with tempfile.TemporaryDirectory(prefix=".quality-") as temp_dir:
         frame_path = Path(temp_dir) / "frame.jpg"

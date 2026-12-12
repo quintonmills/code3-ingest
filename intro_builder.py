@@ -364,12 +364,13 @@ def _normalize_main(raw_video: Path, output_path: Path) -> None:
 def build_intro_video(
     raw_video: Path,
     final_video: Path,
-    title: str,
-    caption: str,
-    date: str,
-    unit: str,
     client: OpenAI,
+    title: str | None = None,
+    caption: str | None = None,
+    date: str | None = None,
+    unit: str | None = None,
     progress_callback=None,
+    narration_script: str | None = None,
 ) -> Path:
     raw_video = Path(raw_video)
     final_video = Path(final_video)
@@ -387,17 +388,20 @@ def build_intro_video(
         intro_path = temp_dir / "intro_normalized.mp4"
         main_path = temp_dir / "main_normalized.mp4"
 
-        _extract_frame(raw_video, frame_path)
-        if progress_callback:
-            progress_callback(3, 8, "Generating cold-open script")
-        script = _generate_script(
-            client,
-            title,
-            caption,
-            date,
-            unit,
-            frame_path,
-        )
+        if narration_script and narration_script.strip():
+            script = " ".join(narration_script.strip().split())
+        else:
+            _extract_frame(raw_video, frame_path)
+            if progress_callback:
+                progress_callback(3, 8, "Generating cold-open script")
+            script = _generate_script(
+                client,
+                title or "",
+                caption or "",
+                date or "",
+                unit or "",
+                frame_path,
+            )
         logger.info("Cold-open script: %s", script)
         if progress_callback:
             progress_callback(4, 8, "Synthesizing 7–10 second voiceover")

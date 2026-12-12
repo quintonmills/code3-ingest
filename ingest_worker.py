@@ -3,6 +3,8 @@ import logging
 import os
 import re
 import subprocess
+import fcntl
+from contextlib import contextmanager
 from pathlib import Path
 
 import cv2
@@ -20,8 +22,25 @@ import quality_gate
 
 BASE_DIR = Path(__file__).resolve().parent
 STAGING_DIR = BASE_DIR / "staging"
+PROCESS_LOCK_PATH = BASE_DIR / ".processing.lock"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ingest")
+
+FIXED_TAGS = (
+    "#bodycam#bodycamfootage#policebodycam"
+    "#arrest#airportbodycam#airport"
+)
+
+
+@contextmanager
+def exclusive_processing():
+    PROCESS_LOCK_PATH.touch(exist_ok=True)
+    with PROCESS_LOCK_PATH.open("a+") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 class VideoPackage(BaseModel):
@@ -30,6 +49,9 @@ class VideoPackage(BaseModel):
     tags: str = Field(max_length=450)
     thumbnail_text: str
     chapters: list[str] = Field(default_factory=list)
+    narration_script: str = ""
+    trim_start_sec: float = 0.0
+    trim_end_sec: float | None = None
 
 
 _whisper_model = None
@@ -247,7 +269,9 @@ def generate_package(
                     "trigger words such as shooting, blood, kill, suicide, terrorist, bomb. "
                     "thumbnail_text must contain exactly 2 to 3 uppercase words creating "
                     "an emotional or curiosity gap. Ban these generic filler words: "
-                    "BODYCAM, FOOTAGE, POLICE, AIRPORT, VIDEO, CAUGHT."
+                    "BODYCAM, FOOTAGE, POLICE, AIRPORT, VIDEO, CAUGHT. "
+                    "narration_script must be exactly 18 to 24 words in two sentences "
+                    "and end with a 3-to-4 word cliffhanger."
                 ),
             },
             {
@@ -275,6 +299,7 @@ def generate_package(
     if len(thumbnail_words) < 2:
         thumbnail_words = ["HE", "KNOWS"]
     package.thumbnail_text = " ".join(thumbnail_words[:3])
+    package.tags = FIXED_TAGS
     return package
 
 
@@ -419,168 +444,241 @@ def build_thumbnail(video_path: Path, output_path: Path, text: str) -> None:
     image.convert("RGB").save(output_path, "JPEG", quality=95)
 
 
-def ingest_single_url(url: str) -> None:
+def _probe_duration(video_path: Path) -> float:
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", str(video_path)],
+        capture_output=True, text=True, check=False,
+    )
+    if probe.returncode != 0 or not probe.stdout.strip():
+        raise RuntimeError("Could not determine raw video duration")
+    return float(probe.stdout.strip())
+
+
+def _extract_preview_screenshots(raw_video: Path, staging: Path) -> None:
+    capture = cv2.VideoCapture(str(raw_video))
+    if not capture.isOpened():
+        raise RuntimeError("Could not open raw video for previews")
+    frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+    for index, position in enumerate((0.15, 0.50, 0.85), start=1):
+        frame_index = int(frame_count * position) if frame_count > 0 else 0
+        capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+        ok, frame = capture.read()
+        if not ok or frame is None:
+            raise RuntimeError(f"Could not extract preview {index}")
+        ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        if not ok:
+            raise RuntimeError(f"Could not encode preview {index}")
+        (staging / f"preview_{index}.jpg").write_bytes(encoded.tobytes())
+    capture.release()
+
+
+def _prepare_draft(url: str) -> None:
     match = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
     video_id = match.group(1) if match else ""
     if not video_id:
         raise ValueError("A single YouTube video URL is required")
     staging = STAGING_DIR / video_id
-    staging.mkdir(parents=True)
-
+    staging.mkdir(parents=True, exist_ok=True)
     try:
-        for name in ("raw.mp4", "video.mp4", "thumbnail.jpg", "meta.json", "approved.flag", "error.json", "progress.json"):
-            path = staging / name
-            if path.exists():
-                path.unlink()
-        _write_progress(staging, 1, 8, "Inspecting YouTube metadata")
+        for name in ("raw.mp4", "video.mp4", "thumbnail.jpg", "meta.json",
+                     "approved.flag", "draft_plan.json", "error.json"):
+            (staging / name).unlink(missing_ok=True)
+        _write_progress(staging, 1, 5, "Inspecting YouTube metadata")
         whisper, client = _get_runtime_models()
-        probe_options = {
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
+        with yt_dlp.YoutubeDL({
+            "quiet": True, "no_warnings": True, "noplaylist": True,
             "skip_download": True,
-        }
-        with yt_dlp.YoutubeDL(probe_options) as ydl:
+        }) as ydl:
             info = ydl.extract_info(url, download=False)
-
-        if str(info.get("id") or "").strip():
-            probed_id = str(info.get("id")).strip()
-            if probed_id != video_id:
-                old_staging = staging
-                staging = STAGING_DIR / probed_id
-                old_staging.rename(staging)
-                video_id = probed_id
-
-        _write_progress(staging, 2, 8, "Downloading raw video")
-        raw_video = staging / "raw.mp4"
-        output_template = str(staging / "raw.%(ext)s")
-        with yt_dlp.YoutubeDL(
-            {
-                "format": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
-                "merge_output_format": "mp4",
-                "outtmpl": output_template,
-                "noplaylist": True,
-                "quiet": True,
-                "no_warnings": True,
-            }
-        ) as ydl:
-            ydl.extract_info(url, download=True)
-        if not raw_video.exists():
-            matches = list(staging.glob("raw.*"))
-            mp4_matches = [path for path in matches if path.suffix.lower() == ".mp4"]
-            if mp4_matches:
-                mp4_matches[0].rename(raw_video)
-        if not raw_video.exists():
-            raise RuntimeError("yt-dlp did not create raw.mp4")
-
-        _write_progress(staging, 3, 8, "Checking for third-party watermarks")
-        watermark_check = quality_gate.check_watermark(client, raw_video)
-        if watermark_check.has_third_party_watermark:
-            logger.warning(
-                "Rejected third-party watermark: %s",
-                watermark_check.watermark_reason,
-            )
-            import shutil
-            shutil.rmtree(staging)
-            return
-
-        _write_progress(staging, 4, 8, "Transcribing timestamped audio")
-        timestamped_segments = extract_timestamped_segments(whisper, raw_video)
-
-        duration_probe = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                str(raw_video),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if duration_probe.returncode != 0:
-            raise RuntimeError("Could not determine raw video duration")
-        total_duration = float(duration_probe.stdout.strip())
-
-        _write_progress(staging, 5, 8, "Detecting intro and outro trims")
-        trimmed_video = staging / "trimmed.mp4"
-        source_clip, quality_notes = quality_gate.detect_and_apply_trim(
-            client,
-            raw_video,
-            trimmed_video,
-            timestamped_segments,
-            total_duration,
-        )
-
+        probed_id = str(info.get("id") or video_id).strip()
+        if probed_id != video_id:
+            new_staging = STAGING_DIR / probed_id
+            new_staging.mkdir(parents=True, exist_ok=True)
+            staging = new_staging
+            video_id = probed_id
         original_title = str(info.get("title") or "")
         original_description = str(info.get("description") or "")
         upload_date = str(info.get("upload_date") or "")
-        if len(upload_date) == 8 and upload_date.isdigit():
+        if len(upload_date) == 8:
             upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
         channel = str(info.get("channel") or info.get("uploader") or "")
 
+        _write_progress(staging, 2, 5, "Downloading raw video")
+        raw_video = staging / "raw.mp4"
+        with yt_dlp.YoutubeDL({
+            "format": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+            "merge_output_format": "mp4",
+            "outtmpl": str(staging / "raw.%(ext)s"),
+            "noplaylist": True, "quiet": True, "no_warnings": True,
+        }) as ydl:
+            ydl.extract_info(url, download=True)
+        if not raw_video.exists():
+            candidates = [p for p in staging.glob("raw.*") if p.suffix.lower() == ".mp4"]
+            if candidates:
+                candidates[0].rename(raw_video)
+        if not raw_video.exists():
+            raise RuntimeError("yt-dlp did not create raw.mp4")
+
+        _write_progress(staging, 3, 5, "Extracting inspection screenshots")
+        _extract_preview_screenshots(raw_video, staging)
+        _write_progress(staging, 4, 5, "Transcribing and drafting metadata")
+        timestamped_segments = extract_timestamped_segments(whisper, raw_video)
+        transcript = "\n".join(
+            f"[{format_timestamp(float(s['start']))}] {s['text']}"
+            for s in timestamped_segments
+        )
+        package = generate_package(client, original_title, original_description, transcript)
+        trim_start, trim_end = quality_gate.detect_trim_boundaries(
+            client, timestamped_segments, _probe_duration(raw_video)
+        )
+        if not package.narration_script:
+            package.narration_script = "This airport encounter unfolded without warning. Watch what happens next."
+        chapters = package.chapters or ["00:00 Introduction", "02:15 Main footage", "04:30 Details"]
+        description = package.description.strip() + "\n\nChapters\n" + "\n".join(chapters) + "\n\nEducational and documentary commentary; not affiliated with any agency."
+        tags = FIXED_TAGS
+        draft = {
+            "title": package.title,
+            "description": description,
+            "tags": tags,
+            "thumbnail_text": package.thumbnail_text,
+            "narration_script": package.narration_script,
+            "trim_start_sec": trim_start,
+            "trim_end_sec": trim_end,
+            "channel": channel,
+            "source_url": url,
+            "upload_date": upload_date,
+        }
+        (staging / "draft_plan.json").write_text(json.dumps(draft, indent=2), encoding="utf-8")
+        (staging / "progress.json").unlink(missing_ok=True)
+        logger.info("Prepared approval draft %s", video_id)
+    except Exception as exc:
+        (staging / "progress.json").unlink(missing_ok=True)
+        _write_error(staging, exc)
+        logger.exception("Failed to prepare draft %s", url)
+        raise
+
+
+def prepare_draft(url: str) -> None:
+    with exclusive_processing():
+        _prepare_draft(url)
+
+
+def ingest_single_url(url: str) -> None:
+    prepare_draft(url)
+
+
+def _render_approved_draft(
+    video_id: str,
+    title: str,
+    description: str,
+    narration_script: str,
+    edit_instruction: str,
+) -> None:
+    staging = STAGING_DIR / video_id
+    draft_path = staging / "draft_plan.json"
+    if not draft_path.exists():
+        raise FileNotFoundError("Approved draft was not found")
+    draft = json.loads(draft_path.read_text(encoding="utf-8"))
+    raw_video = staging / "raw.mp4"
+    if not raw_video.exists():
+        raise FileNotFoundError("raw.mp4 is missing")
+    try:
+        _, client = _get_runtime_models()
+        _write_progress(staging, 1, 7, "Applying trim and visual edit")
+        duration = _probe_duration(raw_video)
+        trim_start = float(draft.get("trim_start_sec") or 0.0)
+        trim_end = draft.get("trim_end_sec")
+        if trim_end is None:
+            trim_end = duration
+        trim_duration = max(0.1, float(trim_end) - trim_start)
+        preview_paths = [staging / f"preview_{i}.jpg" for i in range(1, 4)]
+        visual_plan = quality_gate.plan_visual_edit(client, preview_paths, edit_instruction)
+        trimmed_video = staging / "trimmed.mp4"
+        vf_parts = []
+        action = visual_plan.action
+        filter_complex = None
+        if action == "blur" and visual_plan.blur_box:
+            box = visual_plan.blur_box
+            filter_complex = (
+                "[0:v]split=2[base][region];"
+                f"[region]crop=w='iw*{box.w:.4f}':h='ih*{box.h:.4f}':"
+                f"x='iw*{box.x:.4f}':y='ih*{box.y:.4f}',boxblur=18:1[blur];"
+                f"[base][blur]overlay=x='main_w*{box.x:.4f}':"
+                f"y='main_h*{box.y:.4f}'[v]"
+            )
+        elif action == "crop_bottom":
+            pct = max(0.05, min(float(visual_plan.crop_bottom_pct), 0.25))
+            vf_parts.append(
+                f"crop=iw:ih*(1-{pct:.4f}):0:0,"
+                "scale=1920:1080:force_original_aspect_ratio=increase,"
+                "crop=1920:1080:(iw-1920)/2:(ih-1080)/2"
+            )
+        vf = ",".join(vf_parts)
+        command = [
+            "ffmpeg", "-y", "-v", "error", "-ss", f"{trim_start:.3f}",
+            "-i", str(raw_video), "-t", f"{trim_duration:.3f}",
+        ]
+        if filter_complex:
+            command.extend(["-filter_complex", filter_complex, "-map", "[v]", "-map", "0:a?"])
+        else:
+            if vf:
+                command.extend(["-vf", vf])
+            command.extend(["-map", "0:v:0", "-map", "0:a?"])
+        command.extend([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-c:a", "aac", "-b:a", "192k", str(trimmed_video),
+        ])
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"FFmpeg trim/edit failed: {result.stderr.strip()}")
+
         final_video = staging / "video.mp4"
-        _write_progress(staging, 6, 8, "Building 10-second cold open")
+        _write_progress(staging, 2, 7, "Building cold-open narration")
         build_intro_video(
-            raw_video=source_clip,
+            raw_video=trimmed_video,
             final_video=final_video,
-            title=original_title,
-            caption=original_description,
-            date=upload_date,
-            unit=channel,
             client=client,
+            narration_script=narration_script,
             progress_callback=lambda step, total, message: _write_progress(
                 staging, step, total, message
             ),
         )
+        _write_progress(staging, 6, 7, "Building thumbnail")
+        build_thumbnail(final_video, staging / "thumbnail.jpg", str(draft.get("thumbnail_text") or ""))
+        meta = {
+            "title": title,
+            "description": description,
+            "tags": FIXED_TAGS,
+            "quality_notes": "Human-approved pre-render draft",
+            "channel": draft.get("channel", ""),
+            "source_url": draft.get("source_url", ""),
+        }
+        (staging / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         raw_video.unlink(missing_ok=True)
-        if source_clip != raw_video:
-            source_clip.unlink(missing_ok=True)
         trimmed_video.unlink(missing_ok=True)
-
-        _write_progress(staging, 7, 8, "Transcribing and generating metadata")
-        transcript = extract_transcript(whisper, final_video)
-        package = generate_package(
-            client,
-            original_title,
-            original_description,
-            transcript,
-        )
-        chapters = package.chapters or [
-            "00:00 Introduction",
-            "02:15 Main footage",
-            "04:30 Details",
-        ]
-        description = package.description.strip() + "\n\nChapters\n" + "\n".join(chapters)
-        tags = ", ".join(tag.strip() for tag in package.tags.split(",") if tag.strip())
-        if len(tags) > 450:
-            tags = tags[:447].rsplit(",", 1)[0].rstrip(", ")
-
-        _write_progress(staging, 8, 8, "Building thumbnail and preparing preview")
-        build_thumbnail(final_video, staging / "thumbnail.jpg", package.thumbnail_text)
-        (staging / "meta.json").write_text(
-            json.dumps(
-                {
-                    "title": package.title,
-                    "description": description,
-                    "tags": tags,
-                    "quality_notes": quality_notes,
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        (staging / "draft_plan.json").unlink(missing_ok=True)
         (staging / "progress.json").unlink(missing_ok=True)
-        logger.info("Prepared video %s for preview", video_id)
+        logger.info("Rendered approved draft %s", video_id)
     except Exception as exc:
-        for raw in staging.glob("raw.*"):
-            raw.unlink(missing_ok=True)
-        (staging / "trimmed.mp4").unlink(missing_ok=True)
         (staging / "progress.json").unlink(missing_ok=True)
         _write_error(staging, exc)
-        logger.exception("Failed to process %s", url)
+        logger.exception("Failed to render approved draft %s", video_id)
         raise
+
+
+def render_approved_draft(
+    video_id: str,
+    title: str,
+    description: str,
+    narration_script: str,
+    edit_instruction: str,
+) -> None:
+    with exclusive_processing():
+        _render_approved_draft(
+            video_id,
+            title,
+            description,
+            narration_script,
+            edit_instruction,
+        )

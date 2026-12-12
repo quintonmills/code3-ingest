@@ -1,0 +1,38 @@
+[
+  {
+    "timestamp": "2026-12-12T20:15:29.087539+00:00",
+    "message": "Manual Scout started.",
+    "video_id": "",
+    "channel": ""
+  },
+  {
+    "timestamp": "2026-12-12T20:15:33.121489+00:00",
+    "message": "Candidate rejected by topic triage.",
+    "video_id": "13lQ0ZSfHdE",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T20:15:34.434568+00:00",
+    "message": "Candidate rejected by topic triage.",
+    "video_id": "rdVDm_KmQYY",
+    "channel": "Law&Crime Network"
+  },
+  {
+    "timestamp": "2026-12-12T20:15:35.770204+00:00",
+    "message": "Stage 1 draft queued.",
+    "video_id": "uowLpZa2iLE",
+    "channel": "Bodycam Ninja"
+  },
+  {
+    "timestamp": "2026-12-12T20:17:30.993117+00:00",
+    "message": "Stage 1 draft queued.",
+    "video_id": "RrzS9tCHjQ8",
+    "channel": "Police On Scene"
+  },
+  {
+    "timestamp": "2026-12-12T20:19:14.622062+00:00",
+    "message": "Manual Scout finished. Staged 2 candidate(s).",
+    "video_id": "",
+    "channel": ""
+  }
+]
