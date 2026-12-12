@@ -41,7 +41,7 @@ def youtube_video_id(url: str) -> str | None:
 
 
 def scan_jobs() -> dict[str, list[dict]]:
-    jobs = {"processing": [], "ready": [], "approved": [], "uploaded": [], "failed": []}
+    jobs = {"processing": [], "ready": [], "approved": [], "failed": []}
     for folder in sorted(STAGING_DIR.iterdir(), key=lambda path: path.name):
         if not folder.is_dir():
             continue
@@ -67,7 +67,7 @@ def scan_jobs() -> dict[str, list[dict]]:
                 error = json.loads(error_path.read_text(encoding="utf-8")).get("error", "")
             except json.JSONDecodeError:
                 error = "Processing failed"
-        state = "uploaded"
+        state = None
         if error_path.exists():
             state = "failed"
         elif progress_path.exists():
@@ -88,6 +88,8 @@ def scan_jobs() -> dict[str, list[dict]]:
         elif not meta_path.exists():
             if state not in ("processing", "failed"):
                 continue
+        if state not in jobs:
+            continue
         jobs[state].append(
             {
                 "video_id": video_id,
@@ -142,7 +144,7 @@ def start_ingest(payload: IngestRequest, background_tasks: BackgroundTasks):
                 status_code=409,
                 detail="This video is actively processing",
             )
-        ready_or_uploaded = (
+        ready_or_approved = (
             (folder / "meta.json").exists()
             or (folder / "approved.flag").exists()
         )
@@ -150,7 +152,7 @@ def start_ingest(payload: IngestRequest, background_tasks: BackgroundTasks):
             (folder / "raw.mp4").exists()
             and not (folder / "video.mp4").exists()
         )
-        if actively_processing or ready_or_uploaded:
+        if actively_processing or ready_or_approved:
             raise HTTPException(
                 status_code=409,
                 detail="This YouTube video is already in staging",

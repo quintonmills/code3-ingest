@@ -118,7 +118,7 @@ Each job in `staging/<video_id>/` may contain:
 - `error.json` - processing or upload error details
 - `upload_error.png` - screenshot captured after an upload failure
 
-The dashboard moves completed jobs between processing, ready, approved, uploaded, and failed states based on these files.
+The dashboard moves active jobs between processing, ready, approved, and failed states based on these files. Successfully uploaded jobs and their staging folders are removed immediately.
 
 ## Running Components Individually
 

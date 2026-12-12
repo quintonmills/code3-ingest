@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import shutil
 import time
 from pathlib import Path
 
@@ -318,10 +319,7 @@ def main() -> None:
                     try:
                         meta = json.loads(meta_path.read_text(encoding="utf-8"))
                         upload_job(page, folder, meta)
-                        video.unlink(missing_ok=True)
-                        approved.unlink(missing_ok=True)
-                        (folder / "upload_error.png").unlink(missing_ok=True)
-                        (folder / "error.json").unlink(missing_ok=True)
+                        shutil.rmtree(folder)
                         logger.info("Published approved video %s", folder.name)
                     except Exception as exc:
                         save_upload_error(folder, exc, page)

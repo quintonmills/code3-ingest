@@ -76,9 +76,9 @@
   <main>
     <div class="status">
       Processing: {{ jobs.processing|length }} · Ready: {{ jobs.ready|length }} ·
-      Failed: {{ jobs.failed|length }} · Approved: {{ jobs.approved|length }} · Uploaded: {{ jobs.uploaded|length }}
+      Failed: {{ jobs.failed|length }} · Approved: {{ jobs.approved|length }}
     </div>
-    {% set all_jobs = jobs.ready + jobs.processing + jobs.failed + jobs.approved + jobs.uploaded %}
+    {% set all_jobs = jobs.ready + jobs.processing + jobs.failed + jobs.approved %}
     {% if all_jobs %}
     <div class="grid">
       {% for job in all_jobs %}
@@ -86,7 +86,6 @@
       {% if job.video_id in jobs.processing|map(attribute="video_id")|list %}{% set state = "Processing" %}{% endif %}
       {% if job.video_id in jobs.failed|map(attribute="video_id")|list %}{% set state = "Failed" %}{% endif %}
       {% if job.video_id in jobs.approved|map(attribute="video_id")|list %}{% set state = "Approved" %}{% endif %}
-      {% if job.video_id in jobs.uploaded|map(attribute="video_id")|list %}{% set state = "Uploaded" %}{% endif %}
       <article class="card" data-video-id="{{ job.video_id }}" data-state="{{ state }}">
         {% if state == "Ready for Preview" or state == "Approved" %}
         <video controls preload="metadata" poster="/staging/{{ job.video_id }}/thumbnail.jpg">
@@ -100,7 +99,7 @@
         {% endif %}
         <div class="content">
           <div class="status">{{ state }}</div>
-          {% if state == "Ready for Preview" or state == "Approved" or state == "Uploaded" %}
+          {% if state == "Ready for Preview" or state == "Approved" %}
           <div class="quality-pill">Quality gate: {{ job.quality_notes }}</div>
           {% endif %}
           {% if job.progress %}
@@ -225,7 +224,7 @@
         const response = await fetch('/api/status');
         if (!response.ok) return;
         const jobs = await response.json();
-        for (const groupName of ['processing', 'ready', 'failed', 'approved', 'uploaded']) {
+        for (const groupName of ['processing', 'ready', 'failed', 'approved']) {
           for (const job of jobs[groupName] || []) {
             const card = document.querySelector('[data-video-id="' + job.video_id + '"]');
             if (card) {
