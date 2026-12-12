@@ -26,38 +26,22 @@ def _normalize_cold_open(script: str) -> str:
     script = " ".join(script.strip().split())
     script = re.sub(r"\s+", " ", script)
     words = script.split()
-    if script.endswith("?") and 20 <= len(words) <= 26:
-        return script
-
+    script = script.rstrip(".!?")
     sentences = re.split(r"(?<=[.!?])\s+", script)
-    question = "What happens next?"
     if len(sentences) >= 2:
         first = sentences[0].rstrip(".!?")
         second = " ".join(sentences[1:]).rstrip(".!?")
-        first_words = first.split()
-        if len(first_words) > 17:
-            first_words = first_words[:17]
-            first = " ".join(first_words)
-        available = max(
-            2,
-            24 - len(first_words) - len(question.split()),
-        )
-        second_prefix = " ".join(second.split()[:available]).rstrip(".!?")
-        normalized = f"{first}. {second_prefix}".strip()
     else:
-        prefix = " ".join(words[:17])
-        normalized = f"{prefix}"
-
-    normalized = " ".join(normalized.split())
-    if len(normalized.split()) > 26:
-        normalized_words = normalized.split()
-        normalized = " ".join(normalized_words[:23])
-    normalized = normalized.rstrip(".!?")
-    normalized = re.sub(r"\s+What happens next\?", "", normalized, flags=re.I)
-    normalized = normalized.rstrip(".!?") + ". What happens next?"
-    if len(normalized.split()) < 20:
-        prefix = " ".join(words[:17])
-        normalized = f"{prefix}. What happens next?"
+        midpoint = max(1, len(words) // 2)
+        first = " ".join(words[:midpoint])
+        second = " ".join(words[midpoint:])
+    normalized = f"{first}. {second} What was inside?"
+    normalized_words = normalized.split()
+    if len(normalized_words) > 24:
+        normalized_words = normalized_words[:21] + ["What", "was", "inside?"]
+    normalized = " ".join(normalized_words)
+    if len(normalized.split()) < 18:
+        normalized = f"{normalized} Watch what happens next."
     return normalized
 
 
@@ -146,7 +130,9 @@ def _generate_script(
                     "Write one factual documentary cold-open. "
                     "Use only the supplied metadata and single frame. Never invent "
                     "names, locations, charges, injuries, outcomes, or operational details. "
-                    "Output exactly 20 to 26 words across exactly two sentences."
+                    "Open immediately with the inciting action or stakes. Output exactly "
+                    "18 to 24 words across exactly two sentences; end with a crisp "
+                    "3-to-4 word micro-cliffhanger."
                 ),
             },
             {
@@ -155,12 +141,12 @@ def _generate_script(
                     {
                         "type": "text",
                         "text": (
-                            "Create exactly two sentences totaling 20 to 26 words "
-                            "(prefer 22 to 24). "
-                            "Sentence 1 states the date and the people or channel involved "
-                            "when the metadata supports it. Sentence 2 sets up the initial situation "
-                            "without revealing the outcome and ends with a suspense "
-                            "question. Metadata:\n"
+                            "Create exactly two sentences totaling 18 to 24 words "
+                            "(prefer 20 to 22). Skip date-first introductions. "
+                            "Sentence 1 opens on the inciting action or immediate stakes. "
+                            "Sentence 2 sets up the situation without spoilers and ends "
+                            "with a 3-to-4 word micro-cliffhanger such as "
+                            "\"What was inside?\" or \"Watch what happens next.\" Metadata:\n"
                             f"Title: {title or 'Not provided'}\n"
                             f"Caption/summary: {caption or 'Not provided'}\n"
                             f"Date: {date or 'Not provided'}\n"
@@ -188,9 +174,9 @@ def _generate_script(
         script = " ".join(package.script.strip().split())
         words = script.split()
         word_count = len(words)
-        if 20 <= word_count <= 26:
+        if 18 <= word_count <= 24:
             normalized = _normalize_cold_open(script)
-            if 20 <= len(normalized.split()) <= 26:
+            if 18 <= len(normalized.split()) <= 24:
                 return normalized
         last_error = f"Cold-open script had {word_count} words and could not be normalized"
     raise RuntimeError(last_error or "Could not generate a valid cold-open script")
@@ -219,6 +205,7 @@ def _normalize_intro(
     voice_path: Path,
     duration: float,
     output_path: Path,
+    voice_duration: float | None = None,
 ) -> None:
     has_audio = _probe_has_audio(raw_video)
     vf = (
@@ -228,10 +215,19 @@ def _normalize_intro(
     )
 
     if has_audio:
+        narration_end = max(
+            0.1,
+            min(
+                duration,
+                float(voice_duration if voice_duration is not None else duration),
+            ),
+        )
         filter_complex = (
             f"[0:v]trim=duration={duration:.3f},setpts=PTS-STARTPTS,{vf}[v];"
             f"[0:a]atrim=duration={duration:.3f},asetpts=PTS-STARTPTS,"
-            "volume=0.12,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume='if(lt(t,{narration_end:.3f}),0.0,1.0)':"
+            "eval=frame,"
+            "aformat=sample_fmts=fltp:channel_layouts=stereo,"
             f"apad,atrim=duration={duration:.3f}[bg];"
             "[1:a]aformat=sample_fmts=fltp:channel_layouts=stereo,"
             f"volume=1.0,apad,atrim=duration={duration:.3f},asetpts=PTS-STARTPTS[voice];"
@@ -408,7 +404,10 @@ def build_intro_video(
         _synthesize_voice(client, script, voice_path)
 
         exact_voice_duration = _probe_duration(voice_path)
-        intro_duration = max(7.0, min(exact_voice_duration, 9.0))
+        intro_duration = max(
+            7.0,
+            min(exact_voice_duration + 0.55, 9.0),
+        )
         logger.info(
             "Voice duration %.3fs; intro duration %.3fs",
             exact_voice_duration,
@@ -417,7 +416,13 @@ def build_intro_video(
 
         if progress_callback:
             progress_callback(5, 8, "Measured voice duration; assembling intro")
-        _normalize_intro(raw_video, voice_path, intro_duration, intro_path)
+        _normalize_intro(
+            raw_video,
+            voice_path,
+            intro_duration,
+            intro_path,
+            voice_duration=exact_voice_duration,
+        )
         if progress_callback:
             progress_callback(6, 8, "Normalizing intro and main video")
         _normalize_main(raw_video, main_path)

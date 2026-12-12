@@ -25,7 +25,7 @@ logger = logging.getLogger("ingest")
 
 
 class VideoPackage(BaseModel):
-    title: str = Field(max_length=59)
+    title: str = Field(max_length=55)
     description: str
     tags: str = Field(max_length=450)
     thumbnail_text: str
@@ -239,8 +239,15 @@ def generate_package(
             {
                 "role": "system",
                 "content": (
-                    "Create accurate YouTube metadata from the supplied title, "
-                    "description, and timestamped transcript. Never invent facts."
+                    "Create accurate, high-CTR YouTube metadata from the supplied "
+                    "title, description, and timestamped transcript. Never invent facts. "
+                    "Title and thumbnail_text must form a two-piece curiosity puzzle: "
+                    "do not repeat the same fact or subject. Title must be under 55 "
+                    "characters, front-load stakes and curiosity, and avoid demonetization "
+                    "trigger words such as shooting, blood, kill, suicide, terrorist, bomb. "
+                    "thumbnail_text must contain exactly 2 to 3 uppercase words creating "
+                    "an emotional or curiosity gap. Ban these generic filler words: "
+                    "BODYCAM, FOOTAGE, POLICE, AIRPORT, VIDEO, CAUGHT."
                 ),
             },
             {
@@ -258,6 +265,16 @@ def generate_package(
     package = response.choices[0].message.parsed
     if package is None:
         raise RuntimeError("OpenAI did not return structured metadata")
+    package.title = package.title.strip()[:55].rstrip()
+    banned = {"BODYCAM", "FOOTAGE", "POLICE", "AIRPORT", "VIDEO", "CAUGHT"}
+    thumbnail_words = [
+        word
+        for word in " ".join(package.thumbnail_text.upper().split()).split()
+        if word.upper() not in banned
+    ]
+    if len(thumbnail_words) < 2:
+        thumbnail_words = ["HE", "KNOWS"]
+    package.thumbnail_text = " ".join(thumbnail_words[:3])
     return package
 
 
@@ -284,12 +301,17 @@ def build_thumbnail(video_path: Path, output_path: Path, text: str) -> None:
         capture.release()
         raise RuntimeError("Video has no readable frames")
     indices = np.linspace(
-        int(frame_count * 0.20),
-        int(frame_count * 0.80),
-        num=6,
+        int(frame_count * 0.175),
+        int(frame_count * 0.825),
+        num=10,
         dtype=int,
     )
+    face_cascade = cv2.CascadeClassifier(
+        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+    )
     best_frame = None
+    best_face_box = None
+    best_face_center_ratio = 0.5
     best_score = -1.0
     for index in indices:
         capture.set(cv2.CAP_PROP_POS_FRAMES, int(index))
@@ -299,10 +321,53 @@ def build_thumbnail(video_path: Path, output_path: Path, text: str) -> None:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
         brightness = float(np.mean(gray))
-        score = sharpness + (255 - abs(brightness - 150))
+        if brightness < 15:
+            continue
+        laplacian_norm = min(sharpness / 1200.0, 1.0)
+        contrast_bonus = min((np.std(gray) / 80.0), 1.0)
+
+        faces = []
+        if not face_cascade.empty():
+            faces = face_cascade.detectMultiScale(
+                gray,
+                scaleFactor=1.1,
+                minNeighbors=4,
+                minSize=(24, 24),
+            )
+        face_bonus = 0.0
+        face_box = None
+        if len(faces):
+            face_box = max(
+                faces,
+                key=lambda box: int(box[2]) * int(box[3]),
+            )
+            face_area = int(face_box[2]) * int(face_box[3])
+            face_bonus = 1.5 + min(face_area / (gray.shape[0] * gray.shape[1]), 0.25) * 4.0
+
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        saturation = hsv[:, :, 1]
+        hue = hsv[:, :, 0]
+        red_blue_mask = (
+            ((hue <= 12) | (hue >= 168))
+            | ((hue >= 100) & (hue <= 130))
+        )
+        emergency_saturation = float(
+            np.mean(saturation[red_blue_mask])
+            if np.any(red_blue_mask)
+            else 0.0
+        )
+        red_blue_bonus = min(emergency_saturation / 255.0, 1.0) * 0.8
+
+        score = laplacian_norm + contrast_bonus + face_bonus + red_blue_bonus
         if score > best_score:
             best_score = score
             best_frame = frame
+            best_face_box = face_box
+            if face_box is not None:
+                best_face_center_ratio = (
+                    (face_box[0] + face_box[2] / 2)
+                    / max(frame.shape[1], 1)
+                )
     capture.release()
     if best_frame is None:
         raise RuntimeError("No thumbnail frame could be sampled")
@@ -311,14 +376,22 @@ def build_thumbnail(video_path: Path, output_path: Path, text: str) -> None:
         cv2.cvtColor(best_frame, cv2.COLOR_BGR2RGB)
     ).convert("RGB")
     image = image.resize((1280, 720), Image.Resampling.LANCZOS)
-    image = ImageEnhance.Contrast(image).enhance(1.15)
-    image = ImageEnhance.Color(image).enhance(1.15)
+    image = ImageEnhance.Contrast(image).enhance(1.18)
+    image = ImageEnhance.Color(image).enhance(1.20)
 
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw_overlay = ImageDraw.Draw(overlay)
-    for x in range(500):
-        alpha = int(210 * (1 - x / 500))
-        draw_overlay.line((x, 0, x, 720), fill=(0, 0, 0, alpha))
+    vignette_left = True
+    if best_face_box is not None:
+        vignette_left = best_face_center_ratio >= 0.5
+    if vignette_left:
+        for x in range(520):
+            alpha = int(210 * (1 - x / 520))
+            draw_overlay.line((x, 0, x, 720), fill=(0, 0, 0, alpha))
+    else:
+        for x in range(760, 1280):
+            alpha = int(210 * ((x - 760) / 520))
+            draw_overlay.line((x, 0, x, 720), fill=(0, 0, 0, alpha))
     image = Image.alpha_composite(image.convert("RGBA"), overlay)
 
     line = " ".join(" ".join(text.upper().split()).split()[:3])
@@ -327,19 +400,19 @@ def build_thumbnail(video_path: Path, output_path: Path, text: str) -> None:
     font = bold_font(font_size)
     while font_size > 44:
         font = bold_font(font_size)
-        box = draw.textbbox((0, 0), line, font=font, stroke_width=8)
+        box = draw.textbbox((0, 0), line, font=font, stroke_width=6)
         if box[2] - box[0] <= 760:
             break
         font_size -= 4
-    box = draw.textbbox((0, 0), line, font=font, stroke_width=8)
+    box = draw.textbbox((0, 0), line, font=font, stroke_width=6)
     x = (1280 - (box[2] - box[0])) // 2
     y = (720 - (box[3] - box[1])) // 2
     draw.text(
         (x, y),
         line,
         font=font,
-        fill=(255, 255, 255, 255),
-        stroke_width=8,
+        fill=(255, 215, 0, 255),
+        stroke_width=6,
         stroke_fill=(0, 0, 0, 255),
         align="center",
     )
