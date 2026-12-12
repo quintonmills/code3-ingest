@@ -8,11 +8,12 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
-from ingest_worker import ingest_single_url
+from ingest_worker import prepare_draft, render_approved_draft
 
 
 BASE_DIR = Path(__file__).resolve().parent
 STAGING_DIR = BASE_DIR / "staging"
+CONFIG_DIR = BASE_DIR / "agent_config"
 
 app = FastAPI(title="YouTube Video Approval")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -22,9 +23,20 @@ class IngestRequest(BaseModel):
     url: str
 
 
+class RenderRequest(BaseModel):
+    title: str
+    description: str
+    narration_script: str
+    edit_instruction: str = ""
+
+
+class ChannelRequest(BaseModel):
+    channel: str
+
+
 def run_ingest_safely(url: str) -> None:
     try:
-        ingest_single_url(url)
+        prepare_draft(url)
     except Exception:
         logger = __import__("logging").getLogger("dashboard")
         logger.exception("Background ingest failed for %s", url)
@@ -33,6 +45,11 @@ def run_ingest_safely(url: str) -> None:
 @app.on_event("startup")
 def startup() -> None:
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    for name in ("blocked_channels.json", "seen_video_ids.json", "activity_log.json"):
+        path = CONFIG_DIR / name
+        if not path.exists():
+            path.write_text("[]", encoding="utf-8")
 
 
 def youtube_video_id(url: str) -> str | None:
@@ -41,7 +58,7 @@ def youtube_video_id(url: str) -> str | None:
 
 
 def scan_jobs() -> dict[str, list[dict]]:
-    jobs = {"processing": [], "ready": [], "approved": [], "failed": []}
+    jobs = {"processing": [], "awaiting_approval": [], "ready": [], "approved": [], "failed": []}
     for folder in sorted(STAGING_DIR.iterdir(), key=lambda path: path.name):
         if not folder.is_dir():
             continue
@@ -50,11 +67,18 @@ def scan_jobs() -> dict[str, list[dict]]:
         progress_path = folder / "progress.json"
         error_path = folder / "error.json"
         meta = {}
+        draft = {}
         if meta_path.exists():
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 meta = {}
+        draft_path = folder / "draft_plan.json"
+        if draft_path.exists():
+            try:
+                draft = json.loads(draft_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                draft = {}
         progress = {}
         if progress_path.exists():
             try:
@@ -72,6 +96,8 @@ def scan_jobs() -> dict[str, list[dict]]:
             state = "failed"
         elif progress_path.exists():
             state = "processing"
+        elif (folder / "draft_plan.json").exists() and not (folder / "video.mp4").exists():
+            state = "awaiting_approval"
         elif (
             (folder / "video.mp4").exists()
             and meta_path.exists()
@@ -93,9 +119,11 @@ def scan_jobs() -> dict[str, list[dict]]:
         jobs[state].append(
             {
                 "video_id": video_id,
-                "title": meta.get("title", "Processing"),
-                "description": meta.get("description", ""),
-                "tags": meta.get("tags", ""),
+                "title": meta.get("title", draft.get("title", "Processing")),
+                "description": meta.get("description", draft.get("description", "")),
+                "tags": meta.get("tags", draft.get("tags", "")),
+                "narration_script": draft.get("narration_script", ""),
+                "channel": meta.get("channel", draft.get("channel", "")),
                 "progress": progress,
                 "error": error,
                 "quality_notes": meta.get("quality_notes", "Raw unedited clip"),
@@ -197,4 +225,93 @@ def delete_job(video_id: str):
     if not folder.exists():
         raise HTTPException(status_code=404, detail="Job not found")
     shutil.rmtree(folder)
+    return {"ok": True}
+
+
+def read_json_list(name: str) -> list:
+    path = CONFIG_DIR / name
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, list) else []
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def write_json_list(name: str, value: list) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    (CONFIG_DIR / name).write_text(json.dumps(value, indent=2), encoding="utf-8")
+
+
+@app.post("/api/agents/scout-now")
+def scout_now(background_tasks: BackgroundTasks):
+    import scout_agent
+    background_tasks.add_task(scout_agent.run_scout_once)
+    return {"ok": True, "status": "Scout started"}
+
+
+@app.get("/api/agent-status")
+def agent_status():
+    jobs = scan_jobs()
+    activity = read_json_list("activity_log.json")
+    return {
+        "awaiting_approval": jobs["awaiting_approval"],
+        "blocked_channels": read_json_list("blocked_channels.json"),
+        "activity": sorted(activity, key=lambda item: str(item.get("timestamp", "")), reverse=True)[:100],
+    }
+
+
+@app.get("/staging/{video_id}/{filename}")
+def staging_file(video_id: str, filename: str):
+    if filename not in ("preview_1.jpg", "preview_2.jpg", "preview_3.jpg",
+                        "thumbnail.jpg", "video.mp4"):
+        raise HTTPException(status_code=404, detail="File not found")
+    path = STAGING_DIR / video_id / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+    media_type = "image/jpeg" if filename.endswith(".jpg") else "video/mp4"
+    return FileResponse(path, media_type=media_type)
+
+
+@app.post("/api/jobs/{video_id}/render")
+def render_job(video_id: str, payload: RenderRequest, background_tasks: BackgroundTasks):
+    folder = STAGING_DIR / video_id
+    if not (folder / "draft_plan.json").exists():
+        raise HTTPException(status_code=404, detail="Awaiting-approval draft not found")
+    background_tasks.add_task(
+        render_approved_draft,
+        video_id,
+        payload.title.strip()[:55],
+        payload.description,
+        payload.narration_script,
+        payload.edit_instruction,
+    )
+    return {"ok": True, "status": "Rendering"}
+
+
+@app.post("/api/jobs/{video_id}/reject")
+def reject_job(video_id: str):
+    folder = STAGING_DIR / video_id
+    if not folder.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    shutil.rmtree(folder)
+    return {"ok": True}
+
+
+@app.post("/api/channels/block")
+def block_channel(payload: ChannelRequest):
+    channel = payload.channel.strip()
+    if not channel:
+        raise HTTPException(status_code=400, detail="Channel is required")
+    channels = read_json_list("blocked_channels.json")
+    if channel not in channels:
+        channels.append(channel)
+        write_json_list("blocked_channels.json", channels)
+    return {"ok": True}
+
+
+@app.post("/api/channels/unblock")
+def unblock_channel(payload: ChannelRequest):
+    channel = payload.channel.strip()
+    channels = [item for item in read_json_list("blocked_channels.json") if item != channel]
+    write_json_list("blocked_channels.json", channels)
     return {"ok": True}

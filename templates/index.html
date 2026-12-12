@@ -3,255 +3,108 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>YouTube Video Approval</title>
+  <title>Code3 Ingest</title>
   <style>
-    :root {
-      color-scheme: dark;
-      --bg:#090b10; --panel:#11151d; --line:#293142;
-      --text:#f5f7fb; --muted:#9ca7ba; --amber:#F59E0B;
-      --blue:#4da3ff; --green:#54d18a;
-    }
-    * { box-sizing:border-box; }
-    body {
-      margin:0; background:radial-gradient(circle at top right,#172136 0,var(--bg) 38%);
-      color:var(--text); font-family:Inter,ui-sans-serif,system-ui,sans-serif;
-    }
-    header, main { max-width:1180px; margin:auto; padding:24px 20px; }
-    h1 { margin:0 0 16px; font-size:22px; }
-    .ingest-form { display:flex; gap:8px; }
-    .ingest-form input {
-      flex:1; min-width:0; border:1px solid var(--line); border-radius:8px;
-      background:#0d1118; color:var(--text); padding:11px 12px;
-    }
-    button {
-      border:1px solid var(--line); border-radius:7px; background:#171c26;
-      color:var(--text); padding:9px 12px; cursor:pointer;
-    }
-    .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
-    .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
-    video, .thumb { width:100%; aspect-ratio:16/9; object-fit:cover; background:#202633; }
-    .thumb { display:block; }
-    .content { padding:14px; }
-    .title { font-size:16px; margin:0 0 8px; }
-    .meta { color:var(--muted); white-space:pre-wrap; font-size:12px; line-height:1.5; }
-    .actions { display:flex; gap:8px; margin-top:12px; }
-    .danger { color:#ff91a0; }
-    .status { color:var(--muted); margin:0 0 12px; font-size:13px; }
-    .quality-pill {
-      display:inline-block;
-      margin:0 0 10px;
-      border:1px solid #334155;
-      border-radius:999px;
-      background:#172033;
-      color:#bfdbfe;
-      padding:5px 9px;
-      font-size:11px;
-      line-height:1.35;
-    }
-    .progress { color:#93c5fd; margin:8px 0; font-size:13px; }
-    .error { color:#ff91a0; margin:8px 0; font-size:13px; white-space:pre-wrap; }
-    dialog {
-      max-width:720px; border:1px solid var(--amber); border-radius:12px;
-      background:var(--panel); color:var(--text); padding:18px;
-    }
-    dialog::backdrop { background:rgba(0,0,0,.75); }
-    .warning {
-      border:1px solid var(--amber); border-radius:8px;
-      background:rgba(245,158,11,.12); color:#FCD34D;
-      padding:12px; margin:10px 0; line-height:1.45;
-    }
-    .dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
-    .empty { color:var(--muted); padding:20px 0; }
-    @media(max-width:800px) { .grid { grid-template-columns:1fr; } }
+    :root{color-scheme:dark;--bg:#090b10;--panel:#11151d;--line:#293142;--text:#f5f7fb;--muted:#9ca7ba;--amber:#f59e0b;--blue:#4da3ff}
+    *{box-sizing:border-box} body{margin:0;background:radial-gradient(circle at top right,#172136 0,var(--bg) 38%);color:var(--text);font-family:Inter,system-ui,sans-serif}
+    header,main{max-width:1180px;margin:auto;padding:20px}.tabs{display:flex;gap:8px;margin-bottom:18px}.tab{border:1px solid var(--line);background:#171c26;padding:10px 14px}.tab.active{border-color:var(--blue);color:#bfdbfe}
+    .view.hidden{display:none}.ingest-form{display:flex;gap:8px}.ingest-form input,.field input,.field textarea{width:100%;border:1px solid var(--line);border-radius:8px;background:#0d1118;color:var(--text);padding:10px}
+    .ingest-form input{flex:1} button{border:1px solid var(--line);border-radius:7px;background:#171c26;color:var(--text);padding:9px 12px;cursor:pointer}button.primary{background:#1d4ed8;border-color:#60a5fa}.danger{color:#ff91a0}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}.content{padding:14px}video,.thumb{width:100%;aspect-ratio:16/9;object-fit:cover;background:#202633}.thumb{display:block}.status,.meta,.progress,.error{color:var(--muted);font-size:13px}.error{color:#ff91a0}.title{font-size:16px}
+    .scout-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.scout-header button{font-size:16px;padding:12px 18px}.feed{border:1px solid var(--line);border-radius:10px;background:#0d1118;margin-bottom:14px;padding:10px 12px;max-height:180px;overflow:auto}.feed-item{font-size:12px;color:var(--muted);padding:4px 0}
+    .screenshots{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px}.screenshots img{width:100%;aspect-ratio:16/9;object-fit:cover;border:1px solid var(--line);cursor:pointer}.field{margin:8px 0}.field label{display:block;color:var(--muted);font-size:12px;margin-bottom:4px}.field textarea{min-height:90px;resize:vertical}.actions{display:flex;gap:8px;margin-top:12px}.char{float:right}.block-panel{border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:14px}.blocked{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:8px 0}.empty{color:var(--muted);padding:20px 0}
+    dialog img{max-width:min(90vw,1000px);max-height:85vh}.reject-row{display:flex;align-items:center;gap:8px;margin-top:10px}@media(max-width:800px){.grid{grid-template-columns:1fr}.screenshots{grid-template-columns:1fr}}
   </style>
 </head>
 <body>
-  <header>
-    <h1>YouTube Video Approval</h1>
+<header>
+  <h1>Code3 Ingest</h1>
+  <nav class="tabs">
+    <button class="tab active" data-view="pipeline">Pipeline &amp; Queue</button>
+    <button class="tab" data-view="agent">Agent Dashboard</button>
+  </nav>
+</header>
+<main>
+  <section id="pipeline-view" class="view">
     <div class="ingest-form">
       <input id="youtube-url" type="url" placeholder="Paste a YouTube video URL">
       <button id="process-button" type="button" onclick="processVideo()">Process Video</button>
     </div>
-  </header>
-  <main>
-    <div class="status">
-      Processing: {{ jobs.processing|length }} · Ready: {{ jobs.ready|length }} ·
-      Failed: {{ jobs.failed|length }} · Approved: {{ jobs.approved|length }}
-    </div>
-    {% set all_jobs = jobs.ready + jobs.processing + jobs.failed + jobs.approved %}
+    <p class="status" style="margin-top:14px">Processing: {{ jobs.processing|length }} · Awaiting approval: {{ jobs.awaiting_approval|length }} · Ready: {{ jobs.ready|length }} · Approved: {{ jobs.approved|length }} · Failed: {{ jobs.failed|length }}</p>
+    {% set all_jobs = jobs.ready + jobs.processing + jobs.awaiting_approval + jobs.failed + jobs.approved %}
     {% if all_jobs %}
     <div class="grid">
       {% for job in all_jobs %}
-      {% set state = "Ready for Preview" %}
-      {% if job.video_id in jobs.processing|map(attribute="video_id")|list %}{% set state = "Processing" %}{% endif %}
-      {% if job.video_id in jobs.failed|map(attribute="video_id")|list %}{% set state = "Failed" %}{% endif %}
+      {% set state = "Processing" %}
+      {% if job.video_id in jobs.ready|map(attribute="video_id")|list %}{% set state = "Ready" %}{% endif %}
       {% if job.video_id in jobs.approved|map(attribute="video_id")|list %}{% set state = "Approved" %}{% endif %}
-      <article class="card" data-video-id="{{ job.video_id }}" data-state="{{ state }}">
-        {% if state == "Ready for Preview" or state == "Approved" %}
-        <video controls preload="metadata" poster="/staging/{{ job.video_id }}/thumbnail.jpg">
-          <source src="/staging/{{ job.video_id }}/video.mp4" type="video/mp4">
-        </video>
-        {% else %}
-        {% if job.has_thumbnail %}
-        <img class="thumb" src="/staging/{{ job.video_id }}/thumbnail.jpg"
-             alt="Thumbnail" onerror="this.style.display='none'">
-        {% endif %}
-        {% endif %}
-        <div class="content">
-          <div class="status">{{ state }}</div>
-          {% if state == "Ready for Preview" or state == "Approved" %}
-          <div class="quality-pill">Quality gate: {{ job.quality_notes }}</div>
-          {% endif %}
-          {% if job.progress %}
-          <div class="progress">
-            Step {{ job.progress.step }} of {{ job.progress.total }} ·
-            {{ job.progress.percent }}% — {{ job.progress.message }}
-          </div>
-          {% elif state == "Processing" %}
-          <div class="progress">Starting processing...</div>
-          {% endif %}
-          {% if job.error %}
-          <div class="error">{{ job.error }}</div>
-          {% endif %}
-          <h2 class="title">{{ job.title }}</h2>
-          <div class="meta">{{ job.description }}</div>
-          <div class="meta" style="margin-top:8px">Tags: {{ job.tags }}</div>
-          {% if state == "Ready for Preview" %}
-          <div class="actions">
-            <button type="button" onclick="openUploadWarning('{{ job.video_id }}')">Approve &amp; Publish</button>
-            <button type="button" class="danger" onclick="deleteJob('{{ job.video_id }}')">Delete</button>
-          </div>
-          {% endif %}
-          {% if state == "Failed" %}
-          <div class="actions">
-            <button type="button" onclick="retryJob('{{ job.video_id }}')">Retry</button>
-            <button type="button" class="danger" onclick="deleteJob('{{ job.video_id }}')">Delete</button>
-          </div>
-          {% endif %}
+      {% if job.video_id in jobs.failed|map(attribute="video_id")|list %}{% set state = "Failed" %}{% endif %}
+      {% if job.video_id in jobs.awaiting_approval|map(attribute="video_id")|list %}{% set state = "Awaiting approval" %}{% endif %}
+      <article class="card" data-video-id="{{ job.video_id }}">
+        {% if state in ["Ready","Approved"] %}<video controls poster="/staging/{{job.video_id}}/thumbnail.jpg"><source src="/staging/{{job.video_id}}/video.mp4"></video>{% endif %}
+        <div class="content"><div class="status">{{ state }}</div>
+        {% if job.progress %}<div class="progress">Step {{job.progress.step}}/{{job.progress.total}} · {{job.progress.percent}}% — {{job.progress.message}}</div>{% endif %}
+        {% if job.error %}<div class="error">{{job.error}}</div>{% endif %}
+        <h2 class="title">{{job.title}}</h2><div class="meta">{{job.description}}</div>
+        {% if state=="Failed" %}<div class="actions"><button class="danger" onclick="deleteJob('{{job.video_id}}')">Delete</button></div>{% endif %}
         </div>
       </article>
       {% endfor %}
     </div>
-    {% else %}
-    <div class="empty">No videos in staging.</div>
-    {% endif %}
-  </main>
-  <dialog id="upload-warning">
-    <h2>Confirm Immediate Upload</h2>
-    <div class="warning">
-      ⚠️ <strong>Video &amp; Format Check:</strong> Confirm the 10-second AI intro, audio levels,
-      thumbnail, and metadata match your channel's format.
+    {% else %}<div class="empty">No videos in staging.</div>{% endif %}
+  </section>
+
+  <section id="agent-view" class="view hidden">
+    <div class="scout-header"><div><strong>Manual Scout</strong><div class="status">Broad airport discovery, on demand only</div></div><button class="primary" id="scout-button" onclick="runScout()">Run Scout Now</button></div>
+    <div class="feed" id="activity-feed"><div class="feed-item">Loading activity...</div></div>
+    <h2>Pre-Render Approval Queue</h2>
+    <div class="grid" id="approval-grid">
+      {% for job in jobs.awaiting_approval %}
+      <article class="card" data-draft-id="{{job.video_id}}">
+        <div class="screenshots">
+          {% for n in [1,2,3] %}<img src="/staging/{{job.video_id}}/preview_{{n}}.jpg" alt="Preview {{n}}" onclick="zoomPreview(this.src)">{% endfor %}
+        </div>
+        <div class="content">
+          <div class="status">Awaiting human approval · {{job.channel}}</div>
+          <div class="field"><label>Title <span class="char">/55</span></label><input class="draft-title" maxlength="55" value="{{job.title}}">
+            <span style="float:right;color:var(--muted);font-size:12px" class="counter"></span></div>
+          <div class="field"><label>Description</label><textarea class="draft-description">{{job.description}}</textarea></div>
+          <div class="field"><label>Opening Narration Script</label><textarea class="draft-narration">{{job.narration_script}}</textarea></div>
+          <div class="field"><label>Natural-language visual edit</label><input class="draft-edit" placeholder="Optional: blur bottom-left logo or crop bottom text &amp; expand to 16:9"></div>
+          <div class="actions"><button class="primary" onclick="renderDraft('{{job.video_id}}',this)">Approve &amp; Render Video</button></div>
+          <div class="reject-row"><label><input type="checkbox" class="block-channel"> Also Block Channel</label><button class="danger" onclick="rejectDraft('{{job.video_id}}','{{job.channel|e}}',this)">Reject &amp; Delete</button></div>
+        </div>
+      </article>
+      {% endfor %}
     </div>
-    <div class="warning">
-      ⚠️ <strong>Immediate Public Upload:</strong> Confirming will trigger the browser bot to
-      immediately upload and publish this video publicly to YouTube.
-    </div>
-    <div class="dialog-actions">
-      <button type="button" onclick="closeWarning()">Cancel</button>
-      <button type="button" onclick="approveJob()">Approve &amp; Publish</button>
-    </div>
-  </dialog>
-  <script>
-    let selectedVideoId = null;
-
-    async function processVideo() {
-      const input = document.querySelector('#youtube-url');
-      const url = input.value.trim();
-      if (!url) { input.focus(); return; }
-      const button = document.querySelector('#process-button');
-      button.disabled = true;
-      button.textContent = "Processing...";
-      try {
-        const response = await fetch('/api/ingest', {
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({url})
-        });
-        const data = await response.json();
-        if (!response.ok) { alert(data.detail || "Could not process video"); return; }
-        window.location.reload();
-      } catch (_) {
-        alert("Could not process video");
-      } finally {
-        button.disabled = false;
-        button.textContent = "Process Video";
-      }
-    }
-
-    function openUploadWarning(videoId) {
-      selectedVideoId = videoId;
-      document.querySelector('#upload-warning').showModal();
-    }
-    function closeWarning() {
-      document.querySelector('#upload-warning').close();
-    }
-    async function approveJob() {
-      if (!selectedVideoId) return;
-      const response = await fetch('/api/jobs/' + encodeURIComponent(selectedVideoId) + '/approve', {
-        method:'POST'
-      });
-      if (!response.ok) {
-        const data = await response.json();
-        alert(data.detail || "Could not approve video");
-        return;
-      }
-      closeWarning();
-      window.location.reload();
-    }
-    async function deleteJob(videoId) {
-      if (!confirm("Delete this staged video?")) return;
-      await fetch('/api/jobs/' + encodeURIComponent(videoId) + '/delete', {method:'POST'});
-      window.location.reload();
-    }
-
-    async function retryJob(videoId) {
-      const response = await fetch('/api/ingest', {
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({url:'https://www.youtube.com/watch?v=' + videoId})
-      });
-      if (!response.ok) {
-        const data = await response.json();
-        alert(data.detail || "Could not retry video");
-        return;
-      }
-      window.location.reload();
-    }
-
-    let statusPoll = null;
-    async function pollStatus() {
-      try {
-        const response = await fetch('/api/status');
-        if (!response.ok) return;
-        const jobs = await response.json();
-        for (const groupName of ['processing', 'ready', 'failed', 'approved']) {
-          for (const job of jobs[groupName] || []) {
-            const card = document.querySelector('[data-video-id="' + job.video_id + '"]');
-            if (card) {
-              const progress = card.querySelector('.progress');
-              if (job.progress) {
-                if (progress) {
-                  progress.textContent =
-                    'Step ' + job.progress.step + ' of ' + job.progress.total +
-                    ' · ' + job.progress.percent + '% — ' + job.progress.message;
-                }
-              }
-              const error = card.querySelector('.error');
-              if (job.error) {
-                if (error) error.textContent = job.error;
-              }
-            }
-          }
-        }
-        for (const job of jobs.ready || []) {
-          const card = document.querySelector('[data-video-id="' + job.video_id + '"]');
-          if (card && card.dataset.state !== 'Ready for Preview') {
-            window.location.reload();
-          }
-        }
-      } catch (_) {}
-    }
-    statusPoll = setInterval(pollStatus, 3000);
-  </script>
+    <div id="approval-empty" class="empty" {% if jobs.awaiting_approval %}style="display:none"{% endif %}>No drafts awaiting approval.</div>
+    <div class="block-panel"><h3>Human-Managed Blocked Channels</h3><div id="blocked-list">Loading...</div></div>
+  </section>
+</main>
+<dialog id="preview-dialog" onclick="this.close()"><img id="zoom-image" alt="Zoomed screenshot"></dialog>
+<script>
+document.querySelectorAll('.tab').forEach(button=>button.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));button.classList.add('active');
+  document.querySelectorAll('.view').forEach(v=>v.classList.add('hidden'));
+  document.querySelector('#'+button.dataset.view+'-view').classList.remove('hidden');
+  if(button.dataset.view==='agent')refreshAgent();
+});
+function zoomPreview(src){document.querySelector('#zoom-image').src=src;document.querySelector('#preview-dialog').showModal()}
+async function processVideo(){const input=document.querySelector('#youtube-url'),url=input.value.trim();if(!url)return input.focus();const r=await fetch('/api/ingest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});const d=await r.json();if(!r.ok)return alert(d.detail||'Could not stage video');location.reload()}
+async function deleteJob(id){if(confirm('Delete this staged video?')){await fetch('/api/jobs/'+id+'/delete',{method:'POST'});location.reload()}}
+async function runScout(){const b=document.querySelector('#scout-button');b.disabled=true;b.textContent='Scouting...';const r=await fetch('/api/agents/scout-now',{method:'POST'});await r.json();setTimeout(()=>{b.disabled=false;b.textContent='Run Scout Now';refreshAgent()},1500)}
+async function refreshAgent(){
+ const r=await fetch('/api/agent-status');if(!r.ok)return;const d=await r.json();
+ document.querySelector('#activity-feed').innerHTML=(d.activity||[]).map(x=>'<div class="feed-item">'+(x.timestamp||'')+' — '+(x.message||'')+'</div>').join('')||'<div class="feed-item">No Scout activity yet.</div>';
+ document.querySelector('#blocked-list').innerHTML=(d.blocked_channels||[]).map(c=>'<div class="blocked"><span>'+escapeHtml(c)+'</span><button onclick="unblockChannel('+JSON.stringify(c)+')">Unblock</button></div>').join('')||'<div class="empty">No blocked channels.</div>';
+ document.querySelectorAll('.draft-title').forEach(input=>{const card=input.closest('.card');const counter=card.querySelector('.counter');const update=()=>counter.textContent=input.value.length+' /55';input.oninput=update;update()});
+}
+function escapeHtml(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
+async function renderDraft(id,button){const card=button.closest('.card');const body={title:card.querySelector('.draft-title').value,description:card.querySelector('.draft-description').value,narration_script:card.querySelector('.draft-narration').value,edit_instruction:card.querySelector('.draft-edit').value};button.disabled=true;const r=await fetch('/api/jobs/'+id+'/render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok){const d=await r.json();alert(d.detail||'Could not start render');button.disabled=false}else location.reload()}
+async function rejectDraft(id,channel,button){if(!confirm('Reject and delete this staging folder?'))return;const card=button.closest('.card');if(card.querySelector('.block-channel').checked){await fetch('/api/channels/block',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channel})})}await fetch('/api/jobs/'+id+'/reject',{method:'POST'});location.reload()}
+async function unblockChannel(channel){await fetch('/api/channels/unblock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channel})});refreshAgent()}
+setInterval(()=>{if(!document.querySelector('#agent-view').classList.contains('hidden'))refreshAgent()},5000);
+refreshAgent();
+</script>
 </body>
 </html>
