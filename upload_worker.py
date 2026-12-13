@@ -9,11 +9,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from playwright.sync_api import Page, sync_playwright
+from channel_registry import channel_tags, initialize_channels, migrate_legacy_jobs, profile_path
 
 
 BASE_DIR = Path(__file__).resolve().parent
 STAGING_DIR = BASE_DIR / "staging"
-PROFILE_DIR = BASE_DIR / "chrome_profile"
 PROCESS_LOCK_PATH = BASE_DIR / ".processing.lock"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("upload")
@@ -28,16 +28,6 @@ def exclusive_processing():
             yield
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-
-FIXED_TAGS = (
-    "#bodycam#bodycamfootage#policebodycam"
-    "#arrest#airportbodycam#airport"
-)
-FIXED_TAG_LINE = (
-    "#bodycam#bodycamfootage#policebodycam"
-    "#arrest#airportbodycam#airport"
-)
-
 
 def get_locator(page: Page, selectors: list[str]):
     for selector in selectors:
@@ -112,7 +102,7 @@ def build_upload_description(meta: dict) -> str:
     title = str(meta.get("title") or "").strip()
     summary = str(meta.get("description") or "").split("\n\n", 1)[0].strip()
     hook = f"{title}. {summary}".strip()
-    tag_line = FIXED_TAG_LINE
+    tag_line = channel_tags(meta.get("channel_id", "airport"))
 
     if tag_line:
         opening_limit = max(20, 180 - len(tag_line) - 2)
@@ -233,7 +223,7 @@ def upload_job(page: Page, folder: Path, meta: dict) -> None:
             "ytcp-form-input-container[form-input-id='tags'] input",
             "input[aria-label='Tags']",
         ],
-        FIXED_TAGS[:450],
+        channel_tags(meta.get("channel_id", "airport"))[:450],
     )
 
     for _ in range(3):
@@ -270,23 +260,85 @@ def upload_job(page: Page, folder: Path, meta: dict) -> None:
     page.wait_for_timeout(3000)
 
 
-def login_mode() -> None:
+def login_mode(channel_id: str = "airport") -> None:
     load_dotenv(BASE_DIR / ".env")
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    profile = profile_path(channel_id)
+    if channel_id == "airport" and (BASE_DIR / "chrome_profile").is_dir() and not profile.exists():
+        raise RuntimeError("Stop the legacy Chrome session before migrating its airport profile")
+    profile.mkdir(parents=True, exist_ok=True)
+    marker = profile / ".youtube-login-verified"
+    marker.unlink(missing_ok=True)
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
-            user_data_dir=str(PROFILE_DIR),
+            user_data_dir=str(profile),
             headless=False,
             args=["--disable-blink-features=AutomationControlled"],
         )
         page = context.pages[0] if context.pages else context.new_page()
         page.goto("https://youtube.com", wait_until="domcontentloaded")
-        print("Sign in to YouTube, then keep this window open.")
+        print(f"Sign in to the {channel_id} YouTube account, return to youtube.com, then press Enter.")
         try:
             input()
-        except EOFError:
+            page.goto("https://www.youtube.com", wait_until="domcontentloaded")
+            page.wait_for_timeout(3000)
+            if page.locator("button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn").count():
+                marker.touch()
+                print("YouTube sign-in verified. Ensure the correct channel is selected.")
+            else:
+                print("YouTube sign-in could not be verified; check the selected account and retry.")
+        finally:
             context.close()
-        context.close()
+
+
+def approved_jobs():
+    for channel_id in ("airport", "traffic"):
+        for folder in sorted((STAGING_DIR / channel_id).glob("*")):
+            if folder.is_dir() and not any((folder / name).exists() for name in (
+                "error.json", "upload_attempted.flag"
+            )) and all((folder / name).is_file() for name in (
+                "video.mp4", "meta.json", "approved.flag", "thumbnail.jpg"
+            )):
+                yield channel_id, folder
+
+
+def process_approved_job(playwright, channel_id: str, folder: Path) -> None:
+    page = None
+    context = None
+    try:
+        with exclusive_processing():
+            if not (folder / "approved.flag").is_file():
+                return
+            meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+            if meta.get("channel_id", "airport") != channel_id:
+                raise ValueError("Metadata channel does not match staging folder")
+            profile = profile_path(channel_id)
+            if not profile.is_dir():
+                raise RuntimeError(f"No {channel_id} profile; run upload_worker.py --login --channel {channel_id}")
+            context = playwright.chromium.launch_persistent_context(
+                user_data_dir=str(profile),
+                headless=False,
+                args=["--disable-blink-features=AutomationControlled"],
+            )
+            page = context.pages[0] if context.pages else context.new_page()
+            (folder / "upload_attempted.flag").touch()
+            upload_job(page, folder, meta)
+            context.close()
+            context = None
+            shutil.rmtree(folder)
+            logger.info("Published approved %s video %s", channel_id, folder.name)
+    except Exception as exc:
+        if folder.is_dir():
+            if page:
+                save_upload_error(folder, exc, page)
+            else:
+                (folder / "error.json").write_text(
+                    json.dumps({"error": f"{type(exc).__name__}: {exc}"}, indent=2),
+                    encoding="utf-8",
+                )
+        logger.exception("Approved upload failed for %s/%s", channel_id, folder.name)
+    finally:
+        if context:
+            context.close()
 
 
 def main() -> None:
@@ -296,47 +348,22 @@ def main() -> None:
         action="store_true",
         help="Open Chrome once for manual YouTube sign-in",
     )
+    parser.add_argument("--channel", choices=("airport", "traffic"), default="airport")
     args = parser.parse_args()
+    initialize_channels()
     if args.login:
-        login_mode()
+        login_mode(args.channel)
         return
 
     load_dotenv(BASE_DIR / ".env")
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    migrate_legacy_jobs(STAGING_DIR)
 
     with sync_playwright() as playwright:
-        context = playwright.chromium.launch_persistent_context(
-            user_data_dir=str(PROFILE_DIR),
-            headless=False,
-            args=["--disable-blink-features=AutomationControlled"],
-        )
-        page = context.pages[0] if context.pages else context.new_page()
         while True:
             try:
-                for folder in sorted(STAGING_DIR.iterdir()):
-                    if not folder.is_dir():
-                        continue
-                    video = folder / "video.mp4"
-                    meta_path = folder / "meta.json"
-                    approved = folder / "approved.flag"
-                    thumbnail = folder / "thumbnail.jpg"
-                    if not (
-                        video.exists()
-                        and meta_path.exists()
-                        and approved.exists()
-                        and thumbnail.exists()
-                    ):
-                        continue
-                    try:
-                        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                        with exclusive_processing():
-                            upload_job(page, folder, meta)
-                            shutil.rmtree(folder)
-                            logger.info("Published approved video %s", folder.name)
-                    except Exception as exc:
-                        save_upload_error(folder, exc, page)
-                        logger.exception("Approved upload failed for %s", folder.name)
+                for channel_id, folder in approved_jobs():
+                    process_approved_job(playwright, channel_id, folder)
             except Exception:
                 logger.exception("Approved upload failed")
             time.sleep(10)

@@ -1,6 +1,6 @@
 # Code3 Ingest
 
-Code3 Ingest is a local YouTube content preparation and publishing tool. It discovers airport bodycam candidates manually, prepares them in two stages, presents source screenshots and AI-generated copy for human approval, creates a final thumbnail and cold open, and only then prepares the video for a separate human upload approval.
+Code3 Ingest is a local YouTube content preparation and publishing tool for Airport Bodycam and Traffic Stops. It discovers candidates manually, prepares them in two stages, presents source screenshots and AI-generated copy for human approval, creates a final thumbnail and cold open, and only then prepares the video for a separate human upload approval.
 
 The upload worker never publishes a video without an explicit approval marked from the **Pipeline & Queue** view.
 
@@ -10,8 +10,8 @@ The upload worker never publishes a video without an explicit approval marked fr
 ## Features
 
 - Pipeline and Agent Dashboard views
-- Manual Airport Bodycam Scout
-- Broad YouTube search for `"airport body cam"` with Today and Popularity filters
+- Manual paired Airport Bodycam and Traffic Stops Scout
+- YouTube searches for `"body cam airport"` and `"bodycam traffic"`, filtered to Today and sorted by view count
 - Sequential candidate triage and processing
 - Three full-resolution source screenshots for pre-render review
 - `yt-dlp` download of the original YouTube video
@@ -23,7 +23,7 @@ The upload worker never publishes a video without an explicit approval marked fr
 - Automatically selected and styled thumbnail
 - Separate pre-render, post-render, and upload approval stages
 - Delete controls for every Pipeline job state
-- Automated YouTube Studio upload using a persistent Chromium profile
+- Automated YouTube Studio upload using separate persistent Chromium profiles
 - Progress and error details stored beside each staged video
 
 ## Agent Dashboard
@@ -33,9 +33,9 @@ The upload worker never publishes a video without an explicit approval marked fr
 The **Agent Dashboard** tab is for manual Scout discovery and pre-render review:
 
 1. Click **Run Scout Now**.
-2. Scout searches YouTube for airport bodycam results, skips seen videos and blocked channels, and triages candidates sequentially.
-3. Genuine POV airport law-enforcement encounters are downloaded to `staging/<video_id>/`.
-4. Scout generates one or more draft packages and displays them in the **Pre-Render Approval Queue**.
+2. Scout searches both niches, skips seen videos and blocked source channels, and triages candidates sequentially.
+3. Up to one qualifying video per channel is downloaded to `staging/<channel_id>/<video_id>/`.
+4. Scout generates draft packages for the **Pre-Render Approval Queue**.
 5. Review the three screenshots, title, description, narration script, and optional natural-language visual edit.
 6. Choose **Approve & Render Video** or **Reject & Delete**.
 
@@ -50,17 +50,19 @@ including generated text.
 
 ### Scout Scope
 
-Scout uses the broad query **`airport body cam`** and YouTube filters for videos uploaded today, sorted by popularity.
+Scout uses **`body cam airport`** and **`bodycam traffic`**, with YouTube filters for videos uploaded today, sorted by view count.
 
-It prioritizes genuine POV bodycam or dashcam footage involving airport encounters such as trespass after warning or disorderly conduct. It rejects documentaries, news reports, narrated compilations, CCTV-only footage, reenactments, pranks, travel clips, and unrelated aviation entertainment.
+It prioritizes genuine POV bodycam or dashcam footage involving airport law enforcement or roadside traffic stops, respectively. It rejects documentaries, news reports, narrated compilations, CCTV-only footage, reenactments, pranks, travel clips, and unrelated entertainment. Seen IDs and blocked source channels are shared across both searches.
 
 ### Fixed Tags
 
-Metadata uses this fixed tag set for every video:
+Airport metadata uses this fixed tag set:
 
 ```text
 #bodycam#bodycamfootage#policebodycam#arrest#airportbodycam#airport
 ```
+
+Traffic metadata uses `#bodycam#bodycamfootage#policebodycam#arrest#trafficstop#trafficstops`.
 
 ## Requirements
 
@@ -105,13 +107,16 @@ Do not commit `.env`. It is ignored by Git along with browser profiles, staging 
 
 ## YouTube Sign-In
 
-The upload worker needs an authenticated YouTube session. Sign in manually once:
+The upload worker needs an authenticated YouTube session for each channel. Sign in separately:
 
 ```bash
-.venv/bin/python upload_worker.py --login
+.venv/bin/python upload_worker.py --login --channel airport
+.venv/bin/python upload_worker.py --login --channel traffic
 ```
 
-This opens Chromium using the local `chrome_profile/` profile. Complete the YouTube sign-in in the browser, then return to the terminal and press Enter to close the browser.
+Each command opens its own Chromium profile under `profiles/`. Complete sign-in, select the intended YouTube channel, return to youtube.com, and press Enter. The dashboard reports whether sign-in was verified at the last login; this is not a guarantee that the session remains valid or that the correct YouTube channel is selected.
+
+On startup, an existing `chrome_profile/` is copied to `profiles/airport/` if the destination does not exist. Stop the old upload worker and close its browser first: migration is deferred while the old profile is open. Restart the services afterward. Existing single-channel staging folders are moved to `staging/airport/` on startup, preserving their contents.
 
 Re-run sign-in whenever YouTube requires authentication or the session has expired.
 
@@ -126,18 +131,18 @@ Start the dashboard and upload worker:
 Then:
 
 1. Open [http://127.0.0.1:8000](http://127.0.0.1:8000).
-2. Use **Pipeline & Queue** for direct URLs and all staged jobs.
+2. Use **Pipeline & Queue** for direct URLs and all staged jobs; choose the destination channel for each URL.
 3. Use **Agent Dashboard** for the manual Scout and pre-render approvals.
 4. Watch Stage 1 create screenshots and a draft package without starting FFmpeg.
 5. Review and approve the draft to enter Stage 2.
 6. Review the rendered video and metadata in **Pipeline & Queue**.
 7. Choose **Approve for Upload** to mark it for YouTube publication, or **Reject & Delete** to remove it.
 
-The browser worker checks `staging/` every 10 seconds, but it uploads only folders containing `approved.flag`.
+Use the channel filter pills to filter cards in either view. The browser worker checks both channel folders every 10 seconds and uploads only folders containing `approved.flag`, using that channel's configured profile. Before retrying a failed upload, check YouTube Studio for a previously published copy; an interrupted upload is not retried automatically.
 
 ## Processing Pipeline
 
-For each YouTube video ID, the system creates `staging/<video_id>/`.
+For each channel and YouTube video ID, the system creates `staging/<channel_id>/<video_id>/`.
 
 ### Stage 1: Draft
 
@@ -166,7 +171,7 @@ No upload begins until the human clicks **Approve for Upload** in **Pipeline & Q
 
 ## Staged Files
 
-Each job in `staging/<video_id>/` may contain:
+Each job in `staging/<channel_id>/<video_id>/` may contain:
 
 - `raw.mp4` - downloaded source before Stage 2
 - `preview_1.jpg`, `preview_2.jpg`, `preview_3.jpg` - human-review screenshots
@@ -176,6 +181,7 @@ Each job in `staging/<video_id>/` may contain:
 - `meta.json` - title, description, tags, chapters, and quality notes
 - `progress.json` - current processing status
 - `approved.flag` - explicit Pipeline upload approval marker
+- `upload_attempted.flag` - prevents automatic retry after an interrupted upload
 - `error.json` - processing or upload error details
 - `upload_error.png` - screenshot captured after an upload failure
 
@@ -216,20 +222,21 @@ Runtime logs are written to:
 
 `start.sh` rotates log files before launching the services.
 
-Processing errors are also stored in `staging/<video_id>/error.json`. Upload failures include `upload_error.png` when Chromium can capture a screenshot.
+Processing errors are also stored in `staging/<channel_id>/<video_id>/error.json`. Upload failures include `upload_error.png` when Chromium can capture a screenshot.
 
 ## Project Structure
 
 - `dashboard.py` - FastAPI dashboard and job API
 - `templates/index.html` - approval dashboard interface
-- `scout_agent.py` - manual airport bodycam discovery and triage
+- `channel_registry.py` and `agent_config/channels.json` - JSON channel definitions and profile migration
+- `scout_agent.py` - manual paired discovery and triage
 - `ingest_worker.py` - two-stage download, transcription, metadata, and thumbnail pipeline
 - `intro_builder.py` - cold-open script, voice, and video assembly
 - `quality_gate.py` - watermark and intro/outro quality checks
 - `upload_worker.py` - approved-job polling and YouTube Studio automation
 - `start.sh` - environment setup and local service launcher
-- `staging/` - per-video processing and preview files
-- `chrome_profile/` - persistent YouTube browser session
+- `staging/` - per-channel, per-video processing and preview files
+- `profiles/` - separate persistent YouTube browser sessions
 
 ## Troubleshooting
 
@@ -258,8 +265,8 @@ Confirm `.env` contains a valid `OPENAI_API_KEY`, then restart the services.
 
 ### YouTube upload fails or does not find buttons
 
-YouTube Studio interface changes can break selectors. Re-authenticate with `upload_worker.py --login`, review `upload_error.png` and `error.json`, and check `logs/upload.log`.
+YouTube Studio interface changes can break selectors. Re-authenticate with `upload_worker.py --login --channel airport` or `--channel traffic`, review `upload_error.png` and `error.json`, and check `logs/upload.log`.
 
 ### A job is stuck processing
 
-Open its `progress.json` or `error.json` in `staging/<video_id>/`, and inspect `logs/dashboard.log`.
+Open its `progress.json` or `error.json` in `staging/<channel_id>/<video_id>/`, and inspect `logs/dashboard.log`.

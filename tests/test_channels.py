@@ -1,0 +1,226 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlparse
+
+from fastapi.testclient import TestClient
+
+import channel_registry
+import dashboard
+import ingest_worker
+import scout_agent
+import upload_worker
+
+
+class ChannelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        patches = [
+            patch.object(channel_registry, "BASE_DIR", self.root),
+            patch.object(channel_registry, "CONFIG_PATH", self.root / "agent_config" / "channels.json"),
+            patch.object(dashboard, "STAGING_DIR", self.root / "staging"),
+            patch.object(dashboard, "CONFIG_DIR", self.root / "agent_config"),
+            patch.object(ingest_worker, "STAGING_DIR", self.root / "staging"),
+            patch.object(upload_worker, "STAGING_DIR", self.root / "staging"),
+            patch.object(upload_worker, "PROCESS_LOCK_PATH", self.root / ".processing.lock"),
+            patch.object(scout_agent, "CONFIG_DIR", self.root / "agent_config"),
+            patch.object(scout_agent, "SEEN_PATH", self.root / "agent_config" / "seen_video_ids.json"),
+            patch.object(scout_agent, "BLOCKED_PATH", self.root / "agent_config" / "blocked_channels.json"),
+            patch.object(scout_agent, "ACTIVITY_PATH", self.root / "agent_config" / "activity_log.json"),
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def test_initialization_and_legacy_migration(self):
+        old = self.root / "chrome_profile"
+        old.mkdir()
+        (old / "session").write_text("login")
+        (old / "SingletonLock").symlink_to("host-123")
+        with patch.object(channel_registry, "_legacy_profile_in_use", return_value=True):
+            channels = channel_registry.initialize_channels()
+        self.assertEqual(channels, channel_registry.DEFAULT_CHANNELS)
+        self.assertFalse((self.root / "profiles" / "airport").exists())
+        with patch.object(channel_registry, "_legacy_profile_in_use", return_value=False):
+            channel_registry.initialize_channels()
+        self.assertEqual((self.root / "profiles" / "airport" / "session").read_text(), "login")
+        self.assertFalse((self.root / "profiles" / "airport" / "SingletonLock").exists())
+        (old / "session").write_text("changed")
+        channel_registry.initialize_channels()
+        self.assertEqual((self.root / "profiles" / "airport" / "session").read_text(), "login")
+
+    def test_channels_cannot_share_a_browser_profile(self):
+        channels = channel_registry.initialize_channels()
+        channels["traffic"]["profile_dir"] = channels["airport"]["profile_dir"]
+        channel_registry.CONFIG_PATH.write_text(json.dumps(channels))
+        with self.assertRaisesRegex(ValueError, "different browser profiles"):
+            channel_registry.load_channels()
+
+    def test_legacy_job_migration_and_namespaced_routes(self):
+        staging = self.root / "staging"
+        old = staging / "abcdefghijk"
+        old.mkdir(parents=True)
+        (old / "draft_plan.json").write_text(json.dumps({"title": "Airport draft"}))
+        traffic = staging / "traffic" / "abcdefghijk"
+        traffic.mkdir(parents=True)
+        (traffic / "draft_plan.json").write_text(json.dumps({"title": "Traffic draft", "channel_id": "traffic"}))
+        with patch.object(dashboard, "run_ingest_safely") as ingest:
+            with TestClient(dashboard.app) as client:
+                status = client.get("/api/status").json()
+                self.assertEqual({job["channel_id"] for job in status["awaiting_approval"]}, {"airport", "traffic"})
+                html = client.get("/").text
+                self.assertIn('data-channel="traffic"', html)
+                self.assertIn("/staging/traffic/abcdefghijk/preview_1.jpg", html)
+                self.assertEqual(client.post("/api/jobs/traffic/abcdefghijk/reject").status_code, 200)
+                self.assertTrue((staging / "airport" / "abcdefghijk").exists())
+                response = client.post("/api/ingest", json={"url": "https://youtu.be/ZYXWVUTSRQP", "channel_id": "traffic"})
+                self.assertEqual(response.status_code, 200)
+                ingest.assert_called_once_with("https://youtu.be/ZYXWVUTSRQP", "traffic")
+                self.assertEqual(client.post("/api/ingest", json={"url": "https://youtu.be/abcdefghijk", "channel_id": "airport"}).status_code, 409)
+                processing = staging / "traffic" / "processing1"
+                processing.mkdir()
+                (processing / "progress.json").write_text("{}")
+                self.assertEqual(client.post("/api/ingest", json={"url": "https://youtu.be/processing1", "channel_id": "traffic"}).status_code, 409)
+                self.assertTrue((processing / "progress.json").exists())
+                self.assertEqual(client.post("/api/jobs/unknown/abcdefghijk/reject").status_code, 404)
+
+    def test_scout_one_per_channel_and_filtered_queries(self):
+        channel_registry.initialize_channels()
+        scout_agent.initialize_config()
+        scout_agent.SEEN_PATH.write_text(json.dumps(["seen0000000"]))
+        scout_agent.BLOCKED_PATH.write_text(json.dumps(["blocked"]))
+        searches = []
+        class FakeYoutubeDL:
+            def __init__(self, options):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def extract_info(self, url, download):
+                searches.append(url)
+                query = parse_qs(urlparse(url).query)["search_query"][0]
+                chosen = "air00000000" if query == "body cam airport" else "traf0000000"
+                return {"entries": [
+                    {"id": "seen0000000", "view_count": 100},
+                    {"id": "block000000", "channel": "blocked", "view_count": 90},
+                    {"id": chosen, "channel": "source", "view_count": 80},
+                    {"id": "extra000000", "view_count": 70},
+                ]}
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}), \
+             patch.object(scout_agent, "OpenAI"), \
+             patch.object(scout_agent.yt_dlp, "YoutubeDL", FakeYoutubeDL), \
+             patch.object(scout_agent, "_triage", return_value=True) as triage, \
+             patch.object(scout_agent, "prepare_draft") as prepare:
+            result = scout_agent.run_scout_once()
+        self.assertEqual(result["staged"], 2)
+        self.assertEqual([call.kwargs["channel_id"] for call in prepare.call_args_list], ["airport", "traffic"])
+        self.assertEqual([call.args[-1] for call in triage.call_args_list], ["airport", "traffic"])
+        self.assertEqual([parse_qs(urlparse(url).query) for url in searches], [
+            {"search_query": ["body cam airport"], "sp": ["CAMSAggC"]},
+            {"search_query": ["bodycam traffic"], "sp": ["CAMSAggC"]},
+        ])
+        for event in json.loads(scout_agent.ACTIVITY_PATH.read_text()):
+            self.assertTrue(event["message"].startswith(f"[{event['channel_id'].upper()}]"))
+
+    def test_persona_applies_to_metadata_and_narration(self):
+        channel_registry.initialize_channels()
+        package = ingest_worker.VideoPackage(
+            title="Title", description="Description", tags="", thumbnail_text="BIG SURPRISE",
+            narration_script="The stop began. Watch what happens next."
+        )
+        stream = MagicMock()
+        stream.__iter__.return_value = iter([])
+        stream.get_final_completion.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(parsed=package))]
+        )
+        client = MagicMock()
+        client.beta.chat.completions.stream.return_value.__enter__.return_value = stream
+        ingest_worker.generate_package(client, "title", "", "", channel_id="traffic")
+        prompt = client.beta.chat.completions.stream.call_args.kwargs["messages"][0]["content"]
+        self.assertIn(channel_registry.DEFAULT_CHANNELS["traffic"]["persona_hint"], prompt)
+        self.assertIn("trafficstop", package.tags)
+
+    def test_traffic_draft_and_render_persist_channel(self):
+        channel_registry.initialize_channels()
+        class FakeYoutubeDL:
+            def __init__(self, options):
+                self.options = options
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def extract_info(self, url, download):
+                if download:
+                    (self_path / "raw.mp4").touch()
+                return {"id": "abcdefghijk"}
+
+        self_path = self.root / "staging" / "traffic" / "abcdefghijk"
+        package = ingest_worker.VideoPackage(
+            title="Title", description="Description", tags="", thumbnail_text="BIG SURPRISE",
+            narration_script="A traffic stop unfolds. Watch what happens next."
+        )
+        with patch.object(ingest_worker, "_get_runtime_models", return_value=(None, None)), \
+             patch.object(ingest_worker.yt_dlp, "YoutubeDL", FakeYoutubeDL), \
+             patch.object(ingest_worker, "_extract_preview_screenshots"), \
+             patch.object(ingest_worker, "extract_timestamped_segments", return_value=[]), \
+             patch.object(ingest_worker, "generate_package", return_value=package) as generate, \
+             patch.object(ingest_worker, "_probe_duration", return_value=100), \
+             patch.object(ingest_worker.quality_gate, "detect_trim_boundaries", return_value=(0, None)), \
+             patch.object(ingest_worker.quality_gate, "plan_visual_edit", return_value=SimpleNamespace(action="none")), \
+             patch.object(ingest_worker.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+             patch.object(ingest_worker, "build_intro_video") as intro, \
+             patch.object(ingest_worker, "build_thumbnail"):
+            ingest_worker._prepare_draft("https://youtu.be/abcdefghijk", "traffic")
+            draft = json.loads((self_path / "draft_plan.json").read_text())
+            self.assertEqual(draft["channel_id"], "traffic")
+            self.assertEqual(generate.call_args.args[-1], "traffic")
+            ingest_worker._render_approved_draft("traffic", "abcdefghijk", "Title", "Description", "Narration", "")
+            meta = json.loads((self_path / "meta.json").read_text())
+            self.assertEqual(meta["channel_id"], "traffic")
+            self.assertIn("trafficstop", meta["tags"])
+            self.assertEqual(intro.call_args.kwargs["persona_hint"], channel_registry.DEFAULT_CHANNELS["traffic"]["persona_hint"])
+
+    def test_failed_or_interrupted_upload_is_not_retried_automatically(self):
+        channel_registry.initialize_channels()
+        folder = self.root / "staging" / "traffic" / "abcdefghijk"
+        folder.mkdir(parents=True)
+        for name in ("video.mp4", "thumbnail.jpg", "approved.flag", "meta.json"):
+            (folder / name).touch()
+        self.assertEqual(list(upload_worker.approved_jobs()), [("traffic", folder)])
+        (folder / "upload_attempted.flag").touch()
+        self.assertEqual(list(upload_worker.approved_jobs()), [])
+        (folder / "upload_attempted.flag").unlink()
+        (folder / "error.json").touch()
+        self.assertEqual(list(upload_worker.approved_jobs()), [])
+
+    def test_upload_uses_profile_matching_folder_and_rejects_mismatch(self):
+        channel_registry.initialize_channels()
+        for channel in ("airport", "traffic"):
+            (self.root / "profiles" / channel).mkdir(parents=True)
+        folder = self.root / "staging" / "traffic" / "abcdefghijk"
+        folder.mkdir(parents=True)
+        for name in ("video.mp4", "thumbnail.jpg", "approved.flag"):
+            (folder / name).touch()
+        (folder / "meta.json").write_text(json.dumps({"channel_id": "airport", "title": "test"}))
+        playwright = MagicMock()
+        with patch.object(upload_worker, "upload_job") as upload:
+            upload_worker.process_approved_job(playwright, "traffic", folder)
+            upload.assert_not_called()
+            playwright.chromium.launch_persistent_context.assert_not_called()
+            self.assertTrue((folder / "error.json").exists())
+            (folder / "error.json").unlink()
+            (folder / "meta.json").write_text(json.dumps({"channel_id": "traffic", "title": "test"}))
+            upload_worker.process_approved_job(playwright, "traffic", folder)
+            upload.assert_called_once()
+            self.assertEqual(playwright.chromium.launch_persistent_context.call_args.kwargs["user_data_dir"], str(self.root / "profiles" / "traffic"))
+            self.assertFalse(folder.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

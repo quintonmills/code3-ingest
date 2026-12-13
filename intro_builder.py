@@ -116,6 +116,7 @@ def _generate_script(
     date: str,
     unit: str,
     frame_path: Path,
+    persona_hint: str = "",
 ) -> str:
     image_bytes = frame_path.read_bytes()
     image_data = base64.b64encode(image_bytes).decode("ascii")
@@ -132,7 +133,8 @@ def _generate_script(
                     "names, locations, charges, injuries, outcomes, or operational details. "
                     "Open immediately with the inciting action or stakes. Output exactly "
                     "18 to 24 words across exactly two sentences; end with a crisp "
-                    "3-to-4 word micro-cliffhanger."
+                    "3-to-4 word micro-cliffhanger. "
+                    f"Target channel niche: {persona_hint}"
                 ),
             },
             {
@@ -371,6 +373,7 @@ def build_intro_video(
     unit: str | None = None,
     progress_callback=None,
     narration_script: str | None = None,
+    persona_hint: str = "",
 ) -> Path:
     raw_video = Path(raw_video)
     final_video = Path(final_video)
@@ -401,6 +404,7 @@ def build_intro_video(
                 date or "",
                 unit or "",
                 frame_path,
+                persona_hint,
             )
         logger.info("Cold-open script: %s", script)
         if progress_callback:

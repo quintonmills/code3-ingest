@@ -3,12 +3,14 @@ import re
 import shutil
 from pathlib import Path
 
+import channel_registry
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 from ingest_worker import prepare_draft, render_approved_draft
+from channel_registry import get_channel, initialize_channels, load_channels, migrate_legacy_jobs, profile_path
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -21,6 +23,7 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 class IngestRequest(BaseModel):
     url: str
+    channel_id: str = "airport"
 
 
 class RenderRequest(BaseModel):
@@ -34,9 +37,9 @@ class ChannelRequest(BaseModel):
     channel: str
 
 
-def run_ingest_safely(url: str) -> None:
+def run_ingest_safely(url: str, channel_id: str) -> None:
     try:
-        prepare_draft(url)
+        prepare_draft(url, channel_id=channel_id)
     except Exception:
         logger = __import__("logging").getLogger("dashboard")
         logger.exception("Background ingest failed for %s", url)
@@ -44,12 +47,11 @@ def run_ingest_safely(url: str) -> None:
 
 @app.on_event("startup")
 def startup() -> None:
+    initialize_channels()
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    for name in ("blocked_channels.json", "seen_video_ids.json", "activity_log.json"):
-        path = CONFIG_DIR / name
-        if not path.exists():
-            path.write_text("[]", encoding="utf-8")
+    migrate_legacy_jobs(STAGING_DIR)
+    import scout_agent
+    scout_agent.initialize_config()
 
 
 def youtube_video_id(url: str) -> str | None:
@@ -59,7 +61,13 @@ def youtube_video_id(url: str) -> str | None:
 
 def scan_jobs() -> dict[str, list[dict]]:
     jobs = {"processing": [], "awaiting_approval": [], "ready": [], "approved": [], "failed": []}
-    for folder in sorted(STAGING_DIR.iterdir(), key=lambda path: path.name):
+    channels = load_channels()
+    folders = (
+        (channel_id, folder)
+        for channel_id in ("airport", "traffic")
+        for folder in sorted((STAGING_DIR / channel_id).glob("*"))
+    )
+    for channel_id, folder in folders:
         if not folder.is_dir():
             continue
         video_id = folder.name
@@ -119,6 +127,10 @@ def scan_jobs() -> dict[str, list[dict]]:
         jobs[state].append(
             {
                 "video_id": video_id,
+                "channel_id": channel_id,
+                "badge": channels[channel_id]["badge"],
+                "badge_color": channels[channel_id]["badge_color"],
+                "state": state,
                 "title": meta.get("title", draft.get("title", "Processing")),
                 "description": meta.get("description", draft.get("description", "")),
                 "tags": meta.get("tags", draft.get("tags", "")),
@@ -139,7 +151,7 @@ def index(request: Request):
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"jobs": scan_jobs()},
+        context={"jobs": scan_jobs(), "channels": load_channels(), "profiles": profile_status()},
     )
 
 
@@ -157,28 +169,17 @@ def start_ingest(payload: IngestRequest, background_tasks: BackgroundTasks):
             status_code=400,
             detail="A single YouTube video URL is required",
         )
-    folder = STAGING_DIR / video_id
+    folder = job_folder(payload.channel_id, video_id)
     if folder.exists():
-        if (
-            (folder / "error.json").exists()
-            or (folder / "progress.json").exists()
-        ):
-            shutil.rmtree(folder)
-        elif (
-            (folder / "raw.mp4").exists()
-            and not (folder / "video.mp4").exists()
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="This video is actively processing",
-            )
         ready_or_approved = (
             (folder / "meta.json").exists()
+            or (folder / "draft_plan.json").exists()
             or (folder / "approved.flag").exists()
         )
-        actively_processing = (
+        actively_processing = (folder / "progress.json").exists() or (
             (folder / "raw.mp4").exists()
             and not (folder / "video.mp4").exists()
+            and not (folder / "error.json").exists()
         )
         if actively_processing or ready_or_approved:
             raise HTTPException(
@@ -186,42 +187,38 @@ def start_ingest(payload: IngestRequest, background_tasks: BackgroundTasks):
                 detail="This YouTube video is already in staging",
             )
         shutil.rmtree(folder)
-    background_tasks.add_task(run_ingest_safely, url)
-    return {"ok": True, "video_id": video_id}
+    background_tasks.add_task(run_ingest_safely, url, payload.channel_id)
+    return {"ok": True, "video_id": video_id, "channel_id": payload.channel_id}
 
 
-@app.get("/staging/{video_id}/video.mp4")
-def preview_video(video_id: str):
-    path = STAGING_DIR / video_id / "video.mp4"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Preview not found")
-    return FileResponse(path, media_type="video/mp4")
+def job_folder(channel_id: str, video_id: str) -> Path:
+    try:
+        get_channel(channel_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise HTTPException(status_code=404, detail="Invalid video ID")
+    return STAGING_DIR / channel_id / video_id
 
 
-@app.get("/staging/{video_id}/thumbnail.jpg")
-def preview_thumbnail(video_id: str):
-    path = STAGING_DIR / video_id / "thumbnail.jpg"
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Thumbnail not found")
-    return FileResponse(path, media_type="image/jpeg")
-
-
-@app.post("/api/jobs/{video_id}/approve")
-def approve_job(video_id: str):
-    folder = STAGING_DIR / video_id
+@app.post("/api/jobs/{channel_id}/{video_id}/approve")
+def approve_job(channel_id: str, video_id: str):
+    folder = job_folder(channel_id, video_id)
     if not (
         folder.exists()
         and (folder / "video.mp4").exists()
         and (folder / "meta.json").exists()
     ):
         raise HTTPException(status_code=404, detail="Ready video not found")
+    (folder / "error.json").unlink(missing_ok=True)
+    (folder / "upload_attempted.flag").unlink(missing_ok=True)
     (folder / "approved.flag").touch()
     return {"ok": True}
 
 
-@app.post("/api/jobs/{video_id}/delete")
-def delete_job(video_id: str):
-    folder = STAGING_DIR / video_id
+@app.post("/api/jobs/{channel_id}/{video_id}/delete")
+def delete_job(channel_id: str, video_id: str):
+    folder = job_folder(channel_id, video_id)
     if not folder.exists():
         raise HTTPException(status_code=404, detail="Job not found")
     shutil.rmtree(folder)
@@ -232,9 +229,11 @@ def read_json_list(name: str) -> list:
     path = CONFIG_DIR / name
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-        return value if isinstance(value, list) else []
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         return []
+    if not isinstance(value, list):
+        raise ValueError(f"Expected a JSON list in {path}")
+    return value
 
 
 def write_json_list(name: str, value: list) -> None:
@@ -249,6 +248,19 @@ def scout_now(background_tasks: BackgroundTasks):
     return {"ok": True, "status": "Scout started"}
 
 
+def profile_status() -> dict:
+    result = {}
+    for channel_id in ("airport", "traffic"):
+        profile = profile_path(channel_id)
+        if channel_id == "airport" and not profile.exists() and (channel_registry.BASE_DIR / "chrome_profile").is_dir():
+            result[channel_id] = "Migration pending; stop legacy Chrome and restart"
+        elif (profile / ".youtube-login-verified").exists():
+            result[channel_id] = "Sign-in verified at last login"
+        else:
+            result[channel_id] = "Profile exists; sign-in unverified" if profile.is_dir() else "Not signed in"
+    return result
+
+
 @app.get("/api/agent-status")
 def agent_status():
     jobs = scan_jobs()
@@ -257,28 +269,30 @@ def agent_status():
         "awaiting_approval": jobs["awaiting_approval"],
         "blocked_channels": read_json_list("blocked_channels.json"),
         "activity": sorted(activity, key=lambda item: str(item.get("timestamp", "")), reverse=True)[:100],
+        "profiles": profile_status(),
     }
 
 
-@app.get("/staging/{video_id}/{filename}")
-def staging_file(video_id: str, filename: str):
+@app.get("/staging/{channel_id}/{video_id}/{filename}")
+def staging_file(channel_id: str, video_id: str, filename: str):
     if filename not in ("preview_1.jpg", "preview_2.jpg", "preview_3.jpg",
                         "thumbnail.jpg", "video.mp4"):
         raise HTTPException(status_code=404, detail="File not found")
-    path = STAGING_DIR / video_id / filename
+    path = job_folder(channel_id, video_id) / filename
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found")
     media_type = "image/jpeg" if filename.endswith(".jpg") else "video/mp4"
     return FileResponse(path, media_type=media_type)
 
 
-@app.post("/api/jobs/{video_id}/render")
-def render_job(video_id: str, payload: RenderRequest, background_tasks: BackgroundTasks):
-    folder = STAGING_DIR / video_id
+@app.post("/api/jobs/{channel_id}/{video_id}/render")
+def render_job(channel_id: str, video_id: str, payload: RenderRequest, background_tasks: BackgroundTasks):
+    folder = job_folder(channel_id, video_id)
     if not (folder / "draft_plan.json").exists():
         raise HTTPException(status_code=404, detail="Awaiting-approval draft not found")
     background_tasks.add_task(
         render_approved_draft,
+        channel_id,
         video_id,
         payload.title.strip()[:55],
         payload.description,
@@ -288,9 +302,9 @@ def render_job(video_id: str, payload: RenderRequest, background_tasks: Backgrou
     return {"ok": True, "status": "Rendering"}
 
 
-@app.post("/api/jobs/{video_id}/reject")
-def reject_job(video_id: str):
-    folder = STAGING_DIR / video_id
+@app.post("/api/jobs/{channel_id}/{video_id}/reject")
+def reject_job(channel_id: str, video_id: str):
+    folder = job_folder(channel_id, video_id)
     if not folder.exists():
         raise HTTPException(status_code=404, detail="Job not found")
     shutil.rmtree(folder)
