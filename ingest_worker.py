@@ -1,4 +1,5 @@
 import json
+import hashlib
 import logging
 import os
 import re
@@ -17,7 +18,7 @@ from openai import OpenAI
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from pydantic import BaseModel, Field
 
-from intro_builder import build_intro_video
+import video_assembly
 from channel_registry import channel_tags, get_channel, initialize_channels
 import quality_gate
 
@@ -650,68 +651,57 @@ def _render_approved_draft(
     if not raw_video.exists():
         raise FileNotFoundError("raw.mp4 is missing")
     try:
-        _, client = _get_runtime_models()
-        _write_progress(staging, 1, 7, "Applying trim and visual edit")
+        from scout_agent import activity_reporter
+
+        report_activity = activity_reporter(video_id, str(draft.get("channel", "")), channel_id)
+        def report(stage: str, message: str, progress: int = 0) -> None:
+            report_activity(f"assembly-{stage}", message, progress in (0, 100))
+            _write_progress(staging, progress, 100, message)
+
+        (staging / "error.json").unlink(missing_ok=True)
+        cache_dir = staging / "assembly"
+        cache_dir.mkdir(exist_ok=True)
+        stage = "edit"
+        video_assembly.log_event(cache_dir, video_id, stage, "started", 0,
+                                 "Applying approved trim and visual edit.", report)
+        whisper, client = _get_runtime_models()
         duration = _probe_duration(raw_video)
         trim_start = float(draft.get("trim_start_sec") or 0.0)
         trim_end = draft.get("trim_end_sec")
         if trim_end is None:
             trim_end = duration
         trim_duration = max(0.1, float(trim_end) - trim_start)
-        preview_paths = [staging / f"preview_{i}.jpg" for i in range(1, 4)]
-        visual_plan = quality_gate.plan_visual_edit(client, preview_paths, edit_instruction)
         trimmed_video = staging / "trimmed.mp4"
-        vf_parts = []
-        action = visual_plan.action
-        filter_complex = None
-        if action == "blur" and visual_plan.blur_box:
-            box = visual_plan.blur_box
-            filter_complex = (
-                "[0:v]split=2[base][region];"
-                f"[region]crop=w='iw*{box.w:.4f}':h='ih*{box.h:.4f}':"
-                f"x='iw*{box.x:.4f}':y='ih*{box.y:.4f}',boxblur=18:1[blur];"
-                f"[base][blur]overlay=x='main_w*{box.x:.4f}':"
-                f"y='main_h*{box.y:.4f}'[v]"
-            )
-        elif action == "crop_bottom":
-            pct = max(0.05, min(float(visual_plan.crop_bottom_pct), 0.25))
-            vf_parts.append(
-                f"crop=iw:ih*(1-{pct:.4f}):0:0,"
-                "scale=1920:1080:force_original_aspect_ratio=increase,"
-                "crop=1920:1080:(iw-1920)/2:(ih-1080)/2"
-            )
-        vf = ",".join(vf_parts)
-        command = [
-            "ffmpeg", "-y", "-v", "error", "-ss", f"{trim_start:.3f}",
-            "-i", str(raw_video), "-t", f"{trim_duration:.3f}",
-        ]
-        if filter_complex:
-            command.extend(["-filter_complex", filter_complex, "-map", "[v]", "-map", "0:a?"])
+        with raw_video.open("rb") as source_file:
+            source_hash = hashlib.file_digest(source_file, "sha256").hexdigest()
+        source_key = video_assembly._digest({
+            "source": source_hash, "trim_start": trim_start,
+            "trim_end": trim_end, "edit_instruction": edit_instruction,
+        })
+        trim_cache = cache_dir / "trim.json"
+        cached_trim = video_assembly._cached_json(trim_cache, source_key)
+        if trimmed_video.exists() and cached_trim:
+            report("edit", "Using cached trimmed and edited footage.")
         else:
-            if vf:
-                command.extend(["-vf", vf])
-            command.extend(["-map", "0:v:0", "-map", "0:a?"])
-        command.extend([
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-            "-c:a", "aac", "-b:a", "192k", str(trimmed_video),
-        ])
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise RuntimeError(f"FFmpeg trim/edit failed: {result.stderr.strip()}")
+            preview_paths = [staging / f"preview_{i}.jpg" for i in range(1, 4)]
+            visual_plan = quality_gate.plan_visual_edit(client, preview_paths, edit_instruction)
+            _render_visual_edit(raw_video, trimmed_video, trim_start, trim_duration, visual_plan)
+            video_assembly._atomic_json(trim_cache, {"key": source_key, "data": True})
+        video_assembly.log_event(cache_dir, video_id, stage, "completed", 100,
+                                 "Approved trim and visual edit complete.", report)
 
         final_video = staging / "video.mp4"
-        _write_progress(staging, 2, 7, "Building cold-open narration")
-        build_intro_video(
-            raw_video=trimmed_video,
-            final_video=final_video,
-            client=client,
-            narration_script=narration_script,
-            persona_hint=get_channel(channel_id)["persona_hint"],
-            progress_callback=lambda step, total, message: _write_progress(
-                staging, step, total, message
-            ),
+        stage = "assembly"
+        video_assembly.assemble(
+            source=trimmed_video, output=final_video, work=cache_dir,
+            model=whisper, client=client, hook=narration_script,
+            metadata={"job_id": video_id, "channel_id": channel_id, "title": title,
+                      "description": description, "source_channel": draft.get("channel", "")},
+            source_key=source_key, report=report,
         )
-        _write_progress(staging, 6, 7, "Building thumbnail")
+        stage = "thumbnail"
+        video_assembly.log_event(cache_dir, video_id, stage, "started", 0,
+                                 "Building thumbnail and metadata.", report)
         build_thumbnail(final_video, staging / "thumbnail.jpg", str(draft.get("thumbnail_text") or ""))
         meta = {
             "channel_id": channel_id,
@@ -723,16 +713,66 @@ def _render_approved_draft(
             "source_url": draft.get("source_url", ""),
         }
         (staging / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        video_assembly.log_event(cache_dir, video_id, stage, "completed", 100,
+                                 "Thumbnail and metadata ready.", report)
         raw_video.unlink(missing_ok=True)
         trimmed_video.unlink(missing_ok=True)
         (staging / "draft_plan.json").unlink(missing_ok=True)
         (staging / "progress.json").unlink(missing_ok=True)
         logger.info("Rendered approved draft %s", video_id)
     except Exception as exc:
+        if "stage" in locals() and stage in ("edit", "thumbnail"):
+            video_assembly.log_event(cache_dir, video_id, stage, "failed", 0,
+                                     f"{type(exc).__name__}: {exc}", report)
+        if "report_activity" in locals():
+            report_activity("assembly-error", f"Render failed: {type(exc).__name__}: {exc}", True)
         (staging / "progress.json").unlink(missing_ok=True)
         _write_error(staging, exc)
         logger.exception("Failed to render approved draft %s", video_id)
         raise
+
+
+def _render_visual_edit(raw_video: Path, trimmed_video: Path, trim_start: float,
+                        trim_duration: float, visual_plan) -> None:
+    vf_parts = []
+    action = visual_plan.action
+    filter_complex = None
+    if action == "blur" and visual_plan.blur_box:
+        box = visual_plan.blur_box
+        filter_complex = (
+            "[0:v]split=2[base][region];"
+            f"[region]crop=w='iw*{box.w:.4f}':h='ih*{box.h:.4f}':"
+            f"x='iw*{box.x:.4f}':y='ih*{box.y:.4f}',boxblur=18:1[blur];"
+            f"[base][blur]overlay=x='main_w*{box.x:.4f}':"
+            f"y='main_h*{box.y:.4f}'[v]"
+        )
+    elif action == "crop_bottom":
+        pct = max(0.05, min(float(visual_plan.crop_bottom_pct), 0.25))
+        vf_parts.append(
+            f"crop=iw:ih*(1-{pct:.4f}):0:0,"
+            "scale=1920:1080:force_original_aspect_ratio=increase,"
+            "crop=1920:1080:(iw-1920)/2:(ih-1080)/2"
+        )
+    vf = ",".join(vf_parts)
+    command = [
+        "ffmpeg", "-y", "-v", "error", "-ss", f"{trim_start:.3f}",
+        "-i", str(raw_video), "-t", f"{trim_duration:.3f}",
+    ]
+    if filter_complex:
+        command.extend(["-filter_complex", filter_complex, "-map", "[v]", "-map", "0:a?"])
+    else:
+        if vf:
+            command.extend(["-vf", vf])
+        command.extend(["-map", "0:v:0", "-map", "0:a?"])
+    temporary = trimmed_video.with_name("trimmed.pending.mp4")
+    command.extend([
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+        "-c:a", "aac", "-b:a", "192k", str(temporary),
+    ])
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"FFmpeg trim/edit failed: {result.stderr.strip()}")
+    os.replace(temporary, trimmed_video)
 
 
 def render_approved_draft(

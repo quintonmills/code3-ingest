@@ -1,11 +1,11 @@
 # Code3 Ingest
 
-Code3 Ingest is a local YouTube content preparation and publishing tool for Airport Bodycam and Traffic Stops. It discovers candidates manually, prepares them in two stages, presents source screenshots and AI-generated copy for human approval, creates a final thumbnail and cold open, and only then prepares the video for a separate human upload approval.
+Code3 Ingest is a local YouTube content preparation and publishing tool for Airport Bodycam and Traffic Stops. It discovers candidates manually, prepares them in two stages, presents source screenshots and AI-generated copy for human approval, assembles a five-part video and thumbnail, and only then prepares the video for a separate human upload approval.
 
 The upload worker never publishes a video without an explicit approval marked from the **Pipeline & Queue** view.
 
 > [!WARNING]
-> The upload step is immediate and public. Only approve a video after reviewing the preview, 10-second intro, audio, thumbnail, title, description, and tags.
+> The upload step is immediate and public. Only approve a video after reviewing the entire render, captions, audio, profanity bleeps, factual claims, thumbnail, title, description, and tags.
 
 ## Features
 
@@ -18,7 +18,7 @@ The upload worker never publishes a video without an explicit approval marked fr
 - No automatic watermark rejection; every discovered candidate is staged for human inspection
 - Local faster-whisper transcription
 - Intro/outro and post-production content detection
-- AI-generated 10-second cold open with synthesized voice
+- Five-part video with an approved opening, mid-video analysis, and outro
 - AI-generated title, description, chapters, tags, and thumbnail text
 - Automatically selected and styled thumbnail
 - Separate pre-render, post-render, and upload approval stages
@@ -47,6 +47,31 @@ metadata, and trim output. Updates are throttled and represent data received by
 the application, not individual network bytes or the model's internal timing.
 The latest update for each stage is retained in `agent_config/activity_log.json`,
 including generated text.
+
+### Five-part assembly
+
+After draft approval, the renderer applies the approved source trim and visual
+edit, transcribes word timestamps locally, and asks GPT-4o for a turning point,
+profanity timestamps, middle analysis, and outro. The approved opening script is
+used exactly as written, even if its length is outside 25–35 words. OpenAI
+`tts-1-hd` generates the three voiceovers. The render contains a preview hook,
+bodycam Part A, freeze-frame analysis, bodycam Part B, and a blurred outro.
+Captions appear only on the three voiceover segments. Detected profanity is
+muted and covered by a tone, including in the preview.
+
+Extended silence is removed where possible without trimming a render that would
+otherwise be under eight minutes below that threshold. The final length is
+best-effort and can fall outside 8–12 minutes. Transcript and profanity detection
+are imperfect, and generated commentary can be wrong: review the entire video
+before approving an upload. Transcript and metadata are sent to OpenAI for
+planning, and scripts are sent for speech synthesis.
+
+The Agent Dashboard polls the existing activity log for stage and render progress;
+no Redis service is needed. Structured events, the transcript, plan, and
+voiceovers are cached under the job's `assembly/` directory. Failed renders
+remain in the pre-render queue for retry with the approved edits; unchanged
+intermediates are reused. The original source and edited footage are retained
+until the render and thumbnail succeed.
 
 ### Scout Scope
 
@@ -160,8 +185,8 @@ Stage 1 never rejects a video for a watermark. Watermarks are inspected only by 
 1. Applies a human-edited title, description, narration, and optional visual-edit instruction.
 2. Trims the source to the detected boundaries.
 3. Applies an optional blur or bottom-crop visual edit.
-4. Synthesizes the approved narration with OpenAI TTS.
-5. Builds the cold open and final `1920x1080` MP4.
+4. Transcribes words, plans the analysis and outro, and synthesizes all three voiceovers.
+5. Trims extended silence, bleeps detected profanity, and builds the five-part `1920x1080` MP4.
 6. Builds the thumbnail and metadata.
 7. Places the completed video in the Pipeline **Ready** state without automatically creating `approved.flag`.
 
@@ -176,6 +201,7 @@ Each job in `staging/<channel_id>/<video_id>/` may contain:
 - `raw.mp4` - downloaded source before Stage 2
 - `preview_1.jpg`, `preview_2.jpg`, `preview_3.jpg` - human-review screenshots
 - `draft_plan.json` - Stage 1 metadata and trim plan awaiting pre-render approval
+- `assembly/` - cached transcript, plan, voiceovers, and structured progress events
 - `video.mp4` - final preview and upload candidate
 - `thumbnail.jpg` - generated thumbnail
 - `meta.json` - title, description, tags, chapters, and quality notes
@@ -231,7 +257,7 @@ Processing errors are also stored in `staging/<channel_id>/<video_id>/error.json
 - `channel_registry.py` and `agent_config/channels.json` - JSON channel definitions and profile migration
 - `scout_agent.py` - manual paired discovery and triage
 - `ingest_worker.py` - two-stage download, transcription, metadata, and thumbnail pipeline
-- `intro_builder.py` - cold-open script, voice, and video assembly
+- `video_assembly.py` - five-part narrative planning, voiceovers, sanitization, and assembly
 - `quality_gate.py` - watermark and intro/outro quality checks
 - `upload_worker.py` - approved-job polling and YouTube Studio automation
 - `start.sh` - environment setup and local service launcher

@@ -242,8 +242,8 @@ class ChannelTests(unittest.TestCase):
              patch.object(ingest_worker, "_probe_duration", return_value=100), \
              patch.object(ingest_worker.quality_gate, "detect_trim_boundaries", return_value=(0, None)), \
              patch.object(ingest_worker.quality_gate, "plan_visual_edit", return_value=SimpleNamespace(action="none")), \
-             patch.object(ingest_worker.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
-             patch.object(ingest_worker, "build_intro_video") as intro, \
+             patch.object(ingest_worker, "_render_visual_edit"), \
+             patch.object(ingest_worker.video_assembly, "assemble") as assembly, \
              patch.object(ingest_worker, "build_thumbnail"):
             ingest_worker._prepare_draft("https://youtu.be/abcdefghijk", "traffic")
             draft = json.loads((self_path / "draft_plan.json").read_text())
@@ -253,7 +253,28 @@ class ChannelTests(unittest.TestCase):
             meta = json.loads((self_path / "meta.json").read_text())
             self.assertEqual(meta["channel_id"], "traffic")
             self.assertIn("trafficstop", meta["tags"])
-            self.assertEqual(intro.call_args.kwargs["persona_hint"], channel_registry.DEFAULT_CHANNELS["traffic"]["persona_hint"])
+            self.assertEqual(assembly.call_args.kwargs["hook"], "Narration")
+
+    def test_failed_render_can_be_retried_with_approved_edits(self):
+        folder = self.root / "staging" / "airport" / "abcdefghijk"
+        folder.mkdir(parents=True)
+        (folder / "raw.mp4").touch()
+        (folder / "draft_plan.json").write_text(json.dumps({"title": "Original", "channel_id": "airport"}))
+        (folder / "error.json").write_text(json.dumps({"error": "render failed"}))
+        with patch.object(dashboard, "render_approved_draft") as render:
+            with TestClient(dashboard.app) as client:
+                retry = client.get("/api/agent-status").json()["awaiting_approval"]
+                self.assertEqual(retry[0]["error"], "render failed")
+                response = client.post("/api/jobs/airport/abcdefghijk/render", json={
+                    "title": "Edited", "description": "Description", "narration_script": "Exact hook",
+                    "edit_instruction": "Crop bottom",
+                })
+                self.assertEqual(response.status_code, 200)
+                render.assert_called_once_with("airport", "abcdefghijk", "Edited", "Description",
+                                               "Exact hook", "Crop bottom")
+        draft = json.loads((folder / "draft_plan.json").read_text())
+        self.assertEqual(draft["narration_script"], "Exact hook")
+        self.assertEqual(draft["edit_instruction"], "Crop bottom")
 
     def test_failed_or_interrupted_upload_is_not_retried_automatically(self):
         channel_registry.initialize_channels()

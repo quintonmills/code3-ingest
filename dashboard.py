@@ -135,12 +135,14 @@ def scan_jobs() -> dict[str, list[dict]]:
                 "description": meta.get("description", draft.get("description", "")),
                 "tags": meta.get("tags", draft.get("tags", "")),
                 "narration_script": draft.get("narration_script", ""),
+                "edit_instruction": draft.get("edit_instruction", ""),
                 "channel": meta.get("channel", draft.get("channel", "")),
                 "progress": progress,
                 "error": error,
                 "quality_notes": meta.get("quality_notes", "Raw unedited clip"),
                 "has_thumbnail": (folder / "thumbnail.jpg").exists(),
                 "has_video": (folder / "video.mp4").exists(),
+                "can_retry_render": (folder / "draft_plan.json").exists() and (folder / "raw.mp4").exists(),
             }
         )
     return jobs
@@ -271,7 +273,9 @@ def agent_status():
     jobs = scan_jobs()
     activity = read_json_list("activity_log.json")
     return {
-        "awaiting_approval": jobs["awaiting_approval"],
+        "awaiting_approval": jobs["awaiting_approval"] + [
+            job for job in jobs["failed"] if job["can_retry_render"]
+        ],
         "blocked_channels": read_json_list("blocked_channels.json"),
         "activity": sorted(activity, key=lambda item: str(item.get("timestamp", "")), reverse=True)[:100],
         "profiles": profile_status(),
@@ -293,8 +297,16 @@ def staging_file(channel_id: str, video_id: str, filename: str):
 @app.post("/api/jobs/{channel_id}/{video_id}/render")
 def render_job(channel_id: str, video_id: str, payload: RenderRequest, background_tasks: BackgroundTasks):
     folder = job_folder(channel_id, video_id)
-    if not (folder / "draft_plan.json").exists():
+    draft_path = folder / "draft_plan.json"
+    if not draft_path.exists():
         raise HTTPException(status_code=404, detail="Awaiting-approval draft not found")
+    if not payload.narration_script.strip():
+        raise HTTPException(status_code=400, detail="Opening narration is required")
+    draft = json.loads(draft_path.read_text(encoding="utf-8"))
+    draft.update(title=payload.title.strip()[:55], description=payload.description,
+                 narration_script=payload.narration_script, edit_instruction=payload.edit_instruction)
+    import video_assembly
+    video_assembly._atomic_json(draft_path, draft)
     background_tasks.add_task(
         render_approved_draft,
         channel_id,
