@@ -3,6 +3,12 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+
+if lsof -nP -iTCP:8000 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "Dashboard port 8000 is already in use. Stop the existing server before starting Code3 Ingest." >&2
+  exit 1
+fi
+
 mkdir -p logs
 
 if [[ ! -d ".venv" ]]; then
