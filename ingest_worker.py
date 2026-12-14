@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 from pydantic import BaseModel, Field
 
 from intro_builder import build_intro_video
+from channel_registry import channel_tags, get_channel, initialize_channels
 import quality_gate
 
 
@@ -26,12 +27,6 @@ STAGING_DIR = BASE_DIR / "staging"
 PROCESS_LOCK_PATH = BASE_DIR / ".processing.lock"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("ingest")
-
-FIXED_TAGS = (
-    "#bodycam#bodycamfootage#policebodycam"
-    "#arrest#airportbodycam#airport"
-)
-
 
 @contextmanager
 def exclusive_processing():
@@ -262,7 +257,9 @@ def generate_package(
     original_description: str,
     transcript: str,
     report: Callable[[str, str, bool], None] | None = None,
+    channel_id: str = "airport",
 ) -> VideoPackage:
+    persona_hint = get_channel(channel_id)["persona_hint"]
     if report:
         report("metadata", "OpenAI metadata: waiting for response.", True)
     with client.beta.chat.completions.stream(
@@ -276,10 +273,7 @@ def generate_package(
                     "Title and thumbnail_text must form a two-piece curiosity puzzle: "
                     "do not repeat the same fact or subject. Titles must be declarative "
                     "dramatic statements, never questions, and never end with '?'. "
-                    "Use a setup and consequence style similar to: "
-                    "Woman Attacks BF on Airplane After Catching Him Cheat"
-                    "Airport Police Didn't Plan On THIS Happening!"
-                    "Do not copy the example. Title must be under 55 characters, "
+                    "Use a setup and consequence style. Title must be under 55 characters, "
                     "front-load the person and inciting action, create stakes or surprise, "
                     "and avoid demonetization "
                     "trigger words such as shooting, blood, kill, suicide, terrorist, bomb. "
@@ -287,7 +281,8 @@ def generate_package(
                     "an emotional or curiosity gap. Ban these generic filler words: "
                     "BODYCAM, FOOTAGE, POLICE, AIRPORT, VIDEO, CAUGHT. "
                     "narration_script must be exactly 18 to 24 words in two sentences "
-                    "and end with a 3-to-4 word cliffhanger."
+                    "and end with a 3-to-4 word cliffhanger. "
+                    f"Target channel niche for all metadata and the cold open: {persona_hint}"
                 ),
             },
             {
@@ -332,7 +327,7 @@ def generate_package(
     if len(thumbnail_words) < 2:
         thumbnail_words = ["HE", "KNOWS"]
     package.thumbnail_text = " ".join(thumbnail_words[:3])
-    package.tags = FIXED_TAGS
+    package.tags = channel_tags(channel_id)
     return package
 
 
@@ -506,12 +501,15 @@ def _extract_preview_screenshots(raw_video: Path, staging: Path) -> None:
     capture.release()
 
 
-def _prepare_draft(url: str, report: Callable[[str, str, bool], None] | None = None) -> None:
+def _prepare_draft(url: str, channel_id: str = "airport", report: Callable[[str, str, bool], None] | None = None) -> None:
+    get_channel(channel_id)
     match = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", url)
     video_id = match.group(1) if match else ""
     if not video_id:
         raise ValueError("A single YouTube video URL is required")
-    staging = STAGING_DIR / video_id
+    staging = STAGING_DIR / channel_id / video_id
+    if any((staging / name).exists() for name in ("draft_plan.json", "meta.json", "approved.flag")):
+        raise FileExistsError(f"Video {video_id} already exists in {channel_id} staging")
     staging.mkdir(parents=True, exist_ok=True)
     try:
         for name in ("raw.mp4", "video.mp4", "thumbnail.jpg", "meta.json",
@@ -528,10 +526,7 @@ def _prepare_draft(url: str, report: Callable[[str, str, bool], None] | None = N
             info = ydl.extract_info(url, download=False)
         probed_id = str(info.get("id") or video_id).strip()
         if probed_id != video_id:
-            new_staging = STAGING_DIR / probed_id
-            new_staging.mkdir(parents=True, exist_ok=True)
-            staging = new_staging
-            video_id = probed_id
+            raise ValueError("YouTube returned a different video ID")
         original_title = str(info.get("title") or "")
         original_description = str(info.get("description") or "")
         upload_date = str(info.get("upload_date") or "")
@@ -585,18 +580,19 @@ def _prepare_draft(url: str, report: Callable[[str, str, bool], None] | None = N
             f"[{format_timestamp(float(s['start']))}] {s['text']}"
             for s in timestamped_segments
         )
-        package = generate_package(client, original_title, original_description, transcript, report)
+        package = generate_package(client, original_title, original_description, transcript, report, channel_id)
         if report:
             report("trim", "OpenAI is analyzing trim boundaries.", True)
         trim_start, trim_end = quality_gate.detect_trim_boundaries(
             client, timestamped_segments, _probe_duration(raw_video), report
         )
         if not package.narration_script:
-            package.narration_script = "This airport encounter unfolded without warning. Watch what happens next."
+            raise RuntimeError("OpenAI did not provide an opening narration")
         chapters = package.chapters or ["00:00 Introduction", "02:15 Main footage", "04:30 Details"]
         description = package.description.strip() + "\n\nChapters\n" + "\n".join(chapters) + "\n\nEducational and documentary commentary; not affiliated with any agency."
-        tags = FIXED_TAGS
+        tags = channel_tags(channel_id)
         draft = {
+            "channel_id": channel_id,
             "title": package.title,
             "description": description,
             "tags": tags,
@@ -620,11 +616,12 @@ def _prepare_draft(url: str, report: Callable[[str, str, bool], None] | None = N
         raise
 
 
-def prepare_draft(url: str, report: Callable[[str, str, bool], None] | None = None) -> None:
+def prepare_draft(url: str, channel_id: str = "airport", report: Callable[[str, str, bool], None] | None = None) -> None:
+    initialize_channels()
     if report:
         report("queue", "Waiting for the processing lock.", True)
     with exclusive_processing():
-        _prepare_draft(url, report)
+        _prepare_draft(url, channel_id, report)
 
 
 def ingest_single_url(url: str) -> None:
@@ -632,17 +629,23 @@ def ingest_single_url(url: str) -> None:
 
 
 def _render_approved_draft(
+    channel_id: str,
     video_id: str,
     title: str,
     description: str,
     narration_script: str,
     edit_instruction: str,
 ) -> None:
-    staging = STAGING_DIR / video_id
+    get_channel(channel_id)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        raise ValueError("Invalid video ID")
+    staging = STAGING_DIR / channel_id / video_id
     draft_path = staging / "draft_plan.json"
     if not draft_path.exists():
         raise FileNotFoundError("Approved draft was not found")
     draft = json.loads(draft_path.read_text(encoding="utf-8"))
+    if draft.get("channel_id", "airport") != channel_id:
+        raise ValueError("Draft channel does not match its staging folder")
     raw_video = staging / "raw.mp4"
     if not raw_video.exists():
         raise FileNotFoundError("raw.mp4 is missing")
@@ -703,6 +706,7 @@ def _render_approved_draft(
             final_video=final_video,
             client=client,
             narration_script=narration_script,
+            persona_hint=get_channel(channel_id)["persona_hint"],
             progress_callback=lambda step, total, message: _write_progress(
                 staging, step, total, message
             ),
@@ -710,9 +714,10 @@ def _render_approved_draft(
         _write_progress(staging, 6, 7, "Building thumbnail")
         build_thumbnail(final_video, staging / "thumbnail.jpg", str(draft.get("thumbnail_text") or ""))
         meta = {
+            "channel_id": channel_id,
             "title": title,
             "description": description,
-            "tags": FIXED_TAGS,
+            "tags": channel_tags(channel_id),
             "quality_notes": "Human-approved pre-render draft",
             "channel": draft.get("channel", ""),
             "source_url": draft.get("source_url", ""),
@@ -731,14 +736,17 @@ def _render_approved_draft(
 
 
 def render_approved_draft(
+    channel_id: str,
     video_id: str,
     title: str,
     description: str,
     narration_script: str,
     edit_instruction: str,
 ) -> None:
+    initialize_channels()
     with exclusive_processing():
         _render_approved_draft(
+            channel_id,
             video_id,
             title,
             description,

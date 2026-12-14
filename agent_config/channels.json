@@ -1,0 +1,18 @@
+{
+  "airport": {
+    "label": "Airport Bodycam",
+    "badge": "AIRPORT",
+    "badge_color": "#3B82F6",
+    "search_url": "https://youtube.com",
+    "persona_hint": "Aviation security, TSA checkpoints, gate incidents, and airport police encounters.",
+    "profile_dir": "profiles/airport"
+  },
+  "traffic": {
+    "label": "Traffic Stops",
+    "badge": "TRAFFIC",
+    "badge_color": "#EF4444",
+    "search_url": "https://youtube.com",
+    "persona_hint": "Window-side police traffic stops, roadside interactions, DUI checks, and patrol encounters.",
+    "profile_dir": "profiles/traffic"
+  }
+}

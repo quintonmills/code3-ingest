@@ -42,7 +42,7 @@ class AgentActivityTests(unittest.TestCase):
         events = []
         report = lambda key, message, force: events.append((key, message, force))
         with streaming_client({
-            "is_genuine_airport_law_enforcement": True, "reason": "yes"
+            "is_genuine_law_enforcement": True, "reason": "yes"
         }) as client:
             self.assertTrue(scout_agent._triage(client, "title", "", "channel", report))
         with streaming_client({
@@ -74,7 +74,7 @@ class AgentActivityTests(unittest.TestCase):
                 report("download", "2 bytes", True)
                 scout_agent.append_activity("other")
                 entries = json.loads((config / "activity_log.json").read_text())
-            self.assertEqual([entry["message"] for entry in entries], ["old", "2 bytes", "other"])
+            self.assertEqual([entry["message"] for entry in entries], ["[AIRPORT] old", "[AIRPORT] 2 bytes", "[AIRPORT] other"])
             self.assertEqual(entries[1]["video_id"], "video")
 
     def test_download_progress_and_stage_events(self):
@@ -98,11 +98,12 @@ class AgentActivityTests(unittest.TestCase):
                         hook = self.options["progress_hooks"][0]
                         hook({"status": "downloading", "downloaded_bytes": 100, "total_bytes": 200})
                         hook({"status": "finished", "downloaded_bytes": 200})
-                        (staging / "abcdefghijk" / "raw.mp4").touch()
+                        (staging / "airport" / "abcdefghijk" / "raw.mp4").touch()
                     return {"id": "abcdefghijk"}
 
             package = ingest_worker.VideoPackage(
-                title="Title", description="Description", tags="", thumbnail_text="BIG SURPRISE"
+                title="Title", description="Description", tags="", thumbnail_text="BIG SURPRISE",
+                narration_script="An encounter unfolds. Watch what happens next."
             )
             with patch.object(ingest_worker, "STAGING_DIR", staging), \
                  patch.object(ingest_worker, "_get_runtime_models", return_value=(None, None)), \
@@ -112,11 +113,11 @@ class AgentActivityTests(unittest.TestCase):
                  patch.object(ingest_worker, "generate_package", return_value=package), \
                  patch.object(ingest_worker, "_probe_duration", return_value=100), \
                  patch.object(quality_gate, "detect_trim_boundaries", return_value=(0, None)):
-                ingest_worker._prepare_draft("https://youtu.be/abcdefghijk", report)
+                ingest_worker._prepare_draft("https://youtu.be/abcdefghijk", report=report)
             messages = [message for key, message, _ in events if key == "download"]
             self.assertTrue(any("100 / 200 bytes" in message for message in messages))
             self.assertTrue(any("200 bytes" in message for message in messages))
-            self.assertTrue((staging / "abcdefghijk" / "draft_plan.json").exists())
+            self.assertTrue((staging / "airport" / "abcdefghijk" / "draft_plan.json").exists())
 
 
 if __name__ == "__main__":

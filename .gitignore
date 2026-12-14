@@ -1,5 +1,6 @@
 .env
 chrome_profile/
+profiles/
 logs/
 staging/
 queue.db
@@ -8,3 +9,4 @@ queue.db-wal
 __pycache__/
 *.py[cod]
 agent_config/.activity.lock
+agent_config/.channels.lock
