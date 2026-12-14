@@ -126,8 +126,8 @@ class ChannelTests(unittest.TestCase):
                 return {"entries": [
                     {"id": "seen0000000", "view_count": 100},
                     {"id": "block000000", "channel": "blocked", "view_count": 90},
-                    {"id": chosen, "channel": "source", "view_count": 80},
-                    {"id": "extra000000", "view_count": 70},
+                    {"id": chosen, "channel": "source", "view_count": 80, "duration": 779},
+                    {"id": "extra000000", "view_count": 70, "duration": 500},
                 ]}
         with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}), \
              patch.object(scout_agent, "OpenAI"), \
@@ -144,6 +144,58 @@ class ChannelTests(unittest.TestCase):
         ])
         for event in json.loads(scout_agent.ACTIVITY_PATH.read_text()):
             self.assertTrue(event["message"].startswith(f"[{event['channel_id'].upper()}]"))
+
+    def test_scout_enforces_duration_and_checks_missing_metadata(self):
+        channel_registry.initialize_channels()
+        scout_agent.initialize_config()
+        lookups = []
+
+        class FakeYoutubeDL:
+            def __init__(self, options):
+                self.options = options
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+            def extract_info(self, url, download):
+                query = parse_qs(urlparse(url).query)
+                if self.options.get("extract_flat"):
+                    if query["search_query"][0] == "body cam airport":
+                        return {"entries": [
+                            {"id": "long0000000", "duration": 780, "view_count": 100},
+                            {"id": "fraction000", "duration": 779.1, "view_count": 99},
+                            {"id": "live0000000", "duration": 120, "is_live": True, "view_count": 98},
+                            {"id": "failed00000", "view_count": 97},
+                            {"id": "missing0000", "view_count": 96},
+                            {"id": "probelong00", "view_count": 95},
+                            {"id": "exact000000", "duration": 779, "view_count": 94},
+                        ]}
+                    return {"entries": [{"id": "probeshort0", "view_count": 100}]}
+                video_id = query["v"][0]
+                lookups.append(video_id)
+                if video_id == "failed00000":
+                    raise RuntimeError("metadata unavailable")
+                return {"duration": {
+                    "missing0000": None, "probelong00": 780, "probeshort0": 779,
+                }[video_id]}
+
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}), \
+             patch.object(scout_agent, "OpenAI"), \
+             patch.object(scout_agent.yt_dlp, "YoutubeDL", FakeYoutubeDL), \
+             patch.object(scout_agent, "_triage", return_value=True) as triage, \
+             patch.object(scout_agent, "prepare_draft") as prepare:
+            result = scout_agent.run_scout_once()
+
+        self.assertEqual(result["staged"], 2)
+        self.assertEqual([call.args[0].split("=")[-1] for call in prepare.call_args_list], [
+            "exact000000", "probeshort0",
+        ])
+        self.assertEqual(triage.call_count, 2)
+        self.assertEqual(lookups, ["failed00000", "missing0000", "probelong00", "probeshort0"])
+        activity = json.loads(scout_agent.ACTIVITY_PATH.read_text())
+        self.assertTrue(any("duration lookup failed" in item["message"] for item in activity))
+        self.assertTrue(any("duration is unavailable or invalid" in item["message"] for item in activity))
+        self.assertTrue(any("exceeds the 12:59 limit" in item["message"] for item in activity))
 
     def test_persona_applies_to_metadata_and_narration(self):
         channel_registry.initialize_channels()

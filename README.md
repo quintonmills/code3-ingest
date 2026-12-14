@@ -50,7 +50,7 @@ including generated text.
 
 ### Scout Scope
 
-Scout uses **`body cam airport`** and **`bodycam traffic`**, with YouTube filters for videos uploaded today, sorted by view count.
+Scout uses **`body cam airport`** and **`bodycam traffic`**, with YouTube filters for videos uploaded today, sorted by view count. Source videos must be no longer than **12:59** (779 seconds); live videos and candidates whose duration cannot be verified are skipped. This limit applies to Scout, not manual URL submissions.
 
 It prioritizes genuine POV bodycam or dashcam footage involving airport law enforcement or roadside traffic stops, respectively. It rejects documentaries, news reports, narrated compilations, CCTV-only footage, reenactments, pranks, travel clips, and unrelated entertainment. Seen IDs and blocked source channels are shared across both searches.
 

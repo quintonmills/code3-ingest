@@ -2,6 +2,7 @@ import argparse
 import fcntl
 import json
 import logging
+import math
 import os
 import tempfile
 import time
@@ -26,6 +27,7 @@ SEEN_PATH = CONFIG_DIR / "seen_video_ids.json"
 BLOCKED_PATH = CONFIG_DIR / "blocked_channels.json"
 ACTIVITY_PATH = CONFIG_DIR / "activity_log.json"
 SEARCH_QUERIES = {"airport": "body cam airport", "traffic": "bodycam traffic"}
+MAX_SCOUT_DURATION_SECONDS = 12 * 60 + 59
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("scout")
@@ -128,6 +130,19 @@ def activity_reporter(video_id: str, channel: str, channel_id: str = "airport") 
     return report
 
 
+def _valid_duration(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
+def _live_or_upcoming(info: dict) -> bool:
+    return bool(info.get("is_live")) or info.get("live_status") in ("is_live", "is_upcoming")
+
+
 def _triage(
     client: OpenAI, title: str, description: str, channel: str,
     report: Callable[[str, str, bool], None],
@@ -212,6 +227,30 @@ def run_scout_once() -> dict:
                 continue
             channel = str(candidate.get("channel") or candidate.get("uploader") or "").strip()
             if channel in blocked or str(candidate.get("channel_id") or "") in blocked:
+                continue
+            if _live_or_upcoming(candidate):
+                log("Candidate skipped: live or upcoming videos have no fixed duration.", video_id, channel)
+                continue
+            duration = candidate.get("duration")
+            if not _valid_duration(duration):
+                log("Checking candidate duration in YouTube metadata.", video_id, channel)
+                try:
+                    with yt_dlp.YoutubeDL({
+                        "quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
+                    }) as ydl:
+                        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+                    if not info or _live_or_upcoming(info):
+                        log("Candidate skipped: duration is unavailable or not fixed.", video_id, channel)
+                        continue
+                    duration = info.get("duration")
+                except Exception as exc:
+                    log(f"Candidate duration lookup failed: {type(exc).__name__}: {exc}", video_id, channel)
+                    continue
+            if not _valid_duration(duration):
+                log("Candidate skipped: duration is unavailable or invalid.", video_id, channel)
+                continue
+            if duration > MAX_SCOUT_DURATION_SECONDS:
+                log(f"Candidate skipped: duration {duration:g}s exceeds the 12:59 limit.", video_id, channel)
                 continue
             title = str(candidate.get("title") or "").strip()
             description = str(candidate.get("description") or "").strip()
