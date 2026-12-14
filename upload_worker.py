@@ -2,6 +2,7 @@ import argparse
 import fcntl
 import json
 import logging
+import re
 import shutil
 import time
 from contextlib import contextmanager
@@ -71,15 +72,34 @@ def safe_click(page: Page, selectors: list[str], timeout: int = 10000) -> None:
     locator.click(timeout=timeout)
 
 
-def wait_for_upload_complete(page: Page, timeout_ms: int = 900000) -> None:
+def _processing_for_publication(text: str, title: str) -> bool:
+    return (
+        "needs to finish processing before your video is public on youtube" in text.lower()
+        and bool(title.strip())
+        and title.strip()[:30].lower() in text.lower()
+    )
+
+
+def wait_for_upload_complete(page: Page, title: str, timeout_ms: int = 900000) -> bool:
     deadline = time.monotonic() + timeout_ms / 1000
     while time.monotonic() < deadline:
-        text = page.locator("body").inner_text(timeout=3000).lower()
-        if "upload complete" in text:
-            if "sd processing" not in text or "sd processing complete" in text:
-                return
+        text = page.locator("body").inner_text(timeout=3000)
+        if _processing_for_publication(text, title):
+            return False
+        if "upload complete" in text.lower():
+            return True
         page.wait_for_timeout(5000)
-    raise TimeoutError("Timed out waiting for upload and SD processing")
+    raise TimeoutError("Timed out waiting for upload completion")
+
+
+def wait_for_publication(page: Page, title: str, timeout_ms: int = 60000) -> None:
+    deadline = time.monotonic() + timeout_ms / 1000
+    while time.monotonic() < deadline:
+        text = page.locator("body").inner_text(timeout=3000)
+        if re.search(r"video (?:published|shared)", text, re.IGNORECASE) or _processing_for_publication(text, title):
+            return
+        page.wait_for_timeout(1000)
+    raise TimeoutError("YouTube did not confirm publication")
 
 
 def save_upload_error(folder: Path, exc: Exception, page: Page) -> None:
@@ -132,9 +152,8 @@ def upload_job(page: Page, folder: Path, meta: dict) -> None:
     page.wait_for_timeout(5000)
     logger.info("YouTube Studio page: %s", page.url)
     if "studio.youtube.com" not in page.url:
-        raise RuntimeError(
-            f"YouTube Studio did not open correctly; browser URL is {page.url}"
-        )
+        logger.info("Waiting up to five minutes for YouTube sign-in in the browser")
+        page.wait_for_url(re.compile(r"^https://studio\.youtube\.com(?:/|$)"), timeout=300000)
     safe_click(
         page,
         [
@@ -248,7 +267,9 @@ def upload_job(page: Page, folder: Path, meta: dict) -> None:
             "text=Public",
         ],
     )
-    wait_for_upload_complete(page)
+    title = str(meta["title"])
+    if not wait_for_upload_complete(page, title):
+        return
     safe_click(
         page,
         [
@@ -257,7 +278,7 @@ def upload_job(page: Page, folder: Path, meta: dict) -> None:
             "button:has-text('Save')",
         ],
     )
-    page.wait_for_timeout(3000)
+    wait_for_publication(page, title)
 
 
 def login_mode(channel_id: str = "airport") -> None:
@@ -306,7 +327,9 @@ def process_approved_job(playwright, channel_id: str, folder: Path) -> None:
     context = None
     try:
         with exclusive_processing():
-            if not (folder / "approved.flag").is_file():
+            if not (folder / "approved.flag").is_file() or any(
+                (folder / name).exists() for name in ("error.json", "upload_attempted.flag")
+            ):
                 return
             meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
             if meta.get("channel_id", "airport") != channel_id:
@@ -339,6 +362,20 @@ def process_approved_job(playwright, channel_id: str, folder: Path) -> None:
     finally:
         if context:
             context.close()
+
+
+def run_approved_upload(channel_id: str, folder: Path) -> None:
+    try:
+        initialize_channels()
+        with sync_playwright() as playwright:
+            process_approved_job(playwright, channel_id, folder)
+    except Exception as exc:
+        if folder.is_dir():
+            (folder / "error.json").write_text(
+                json.dumps({"error": f"{type(exc).__name__}: {exc}"}, indent=2),
+                encoding="utf-8",
+            )
+        logger.exception("Could not start upload for %s/%s", channel_id, folder.name)
 
 
 def main() -> None:

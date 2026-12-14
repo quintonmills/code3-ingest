@@ -216,6 +216,57 @@ class ChannelTests(unittest.TestCase):
         (folder / "error.json").touch()
         self.assertEqual(list(upload_worker.approved_jobs()), [])
 
+    def test_approval_starts_upload_without_a_running_worker(self):
+        folder = self.root / "staging" / "airport" / "abcdefghijk"
+        folder.mkdir(parents=True)
+        for name in ("video.mp4", "thumbnail.jpg", "meta.json"):
+            (folder / name).touch()
+        with patch.object(upload_worker, "run_approved_upload") as upload:
+            with TestClient(dashboard.app) as client:
+                self.assertEqual(client.post("/api/jobs/airport/abcdefghijk/approve").status_code, 200)
+                upload.assert_called_once_with("airport", folder)
+                self.assertEqual(client.post("/api/jobs/airport/abcdefghijk/approve").status_code, 409)
+
+    def test_worker_does_not_repeat_an_attempt_after_waiting_for_lock(self):
+        channel_registry.initialize_channels()
+        folder = self.root / "staging" / "airport" / "abcdefghijk"
+        folder.mkdir(parents=True)
+        (folder / "approved.flag").touch()
+        (folder / "upload_attempted.flag").touch()
+        playwright = MagicMock()
+        upload_worker.process_approved_job(playwright, "airport", folder)
+        playwright.chromium.launch_persistent_context.assert_not_called()
+        self.assertTrue(folder.exists())
+
+    def test_unconfirmed_publication_keeps_the_job(self):
+        channel_registry.initialize_channels()
+        (self.root / "profiles" / "airport").mkdir(parents=True)
+        folder = self.root / "staging" / "airport" / "abcdefghijk"
+        folder.mkdir(parents=True)
+        (folder / "approved.flag").touch()
+        (folder / "meta.json").write_text(json.dumps({"channel_id": "airport"}))
+        with patch.object(upload_worker, "upload_job", side_effect=TimeoutError("Publication not confirmed")):
+            upload_worker.process_approved_job(MagicMock(), "airport", folder)
+        self.assertTrue((folder / "upload_attempted.flag").exists())
+        self.assertIn("Publication not confirmed", (folder / "error.json").read_text())
+
+    def test_processing_confirmation_is_matched_to_the_video(self):
+        title = "Shoplifter's Shocking Confession Turns Legal Battle"
+        notice = (
+            "The standard definition (SD) version of your video needs to finish "
+            "processing before your video is public on YouTube\n" + title
+        )
+        page = MagicMock()
+        page.locator.return_value.inner_text.return_value = notice
+        self.assertFalse(upload_worker.wait_for_upload_complete(page, title))
+        upload_worker.wait_for_publication(page, title)
+        self.assertFalse(upload_worker._processing_for_publication(notice, "Another video"))
+
+    def test_upload_can_be_published_before_sd_processing_finishes(self):
+        page = MagicMock()
+        page.locator.return_value.inner_text.return_value = "Upload complete. SD processing"
+        self.assertTrue(upload_worker.wait_for_upload_complete(page, "Title"))
+
     def test_upload_uses_profile_matching_folder_and_rejects_mismatch(self):
         channel_registry.initialize_channels()
         for channel in ("airport", "traffic"):

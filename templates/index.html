@@ -35,13 +35,13 @@
       <select id="ingest-channel" aria-label="YouTube channel">{% for channel_id, channel in channels.items() %}<option value="{{channel_id}}">{{channel.label}}</option>{% endfor %}</select>
       <button id="process-button" type="button" onclick="processVideo()">Process Video</button>
     </div>
-    <p class="status" style="margin-top:14px">Processing: {{ jobs.processing|length }} · Awaiting approval: {{ jobs.awaiting_approval|length }} · Ready: {{ jobs.ready|length }} · Approved: {{ jobs.approved|length }} · Failed: {{ jobs.failed|length }}</p>
+    <p id="pipeline-status" class="status" style="margin-top:14px">Processing: {{ jobs.processing|length }} · Awaiting approval: {{ jobs.awaiting_approval|length }} · Ready: {{ jobs.ready|length }} · Approved: {{ jobs.approved|length }} · Failed: {{ jobs.failed|length }}</p>
     {% set all_jobs = jobs.ready + jobs.processing + jobs.awaiting_approval + jobs.failed + jobs.approved %}
     {% if all_jobs %}
     <div class="grid">
       {% for job in all_jobs %}
       {% set state = job.state %}
-      <article class="card" data-video-id="{{ job.video_id }}" data-channel="{{job.channel_id}}">
+      <article class="card" data-video-id="{{ job.video_id }}" data-channel="{{job.channel_id}}" data-state="{{state}}">
         <span class="badge" style="--badge-color:{{job.badge_color}}">{{job.badge}}</span>
         {% if state in ["ready","approved"] %}<video controls poster="/staging/{{job.channel_id}}/{{job.video_id}}/thumbnail.jpg"><source src="/staging/{{job.channel_id}}/{{job.video_id}}/video.mp4"></video>{% endif %}
         <div class="content"><div class="status">{{ state|replace('_', ' ')|title }}</div>
@@ -128,7 +128,22 @@ function formatActivityTime(value){if(!value)return '';const date=new Date(value
 async function renderDraft(channel,id,button){const card=button.closest('.card');const body={title:card.querySelector('.draft-title').value,description:card.querySelector('.draft-description').value,narration_script:card.querySelector('.draft-narration').value,edit_instruction:card.querySelector('.draft-edit').value};button.disabled=true;const r=await fetch('/api/jobs/'+channel+'/'+id+'/render',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok){const d=await r.json();alert(d.detail||'Could not start render');button.disabled=false}else location.reload()}
 async function rejectDraft(channel,id,button){if(!confirm('Reject and delete this staging folder?'))return;const card=button.closest('.card');if(card.querySelector('.block-channel').checked){const r=await fetch('/api/channels/block',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channel:card.dataset.sourceChannel})});if(!r.ok)return alert('Could not block source channel')}const r=await fetch('/api/jobs/'+channel+'/'+id+'/reject',{method:'POST'});if(!r.ok)return alert('Could not reject draft');location.reload()}
 async function unblockChannel(channel){await fetch('/api/channels/unblock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channel})});refreshAgent()}
+async function refreshPipeline(){
+ const response=await fetch('/api/status');if(!response.ok)return;const jobs=await response.json();
+ document.querySelector('#pipeline-status').textContent=`Processing: ${jobs.processing.length} · Awaiting approval: ${jobs.awaiting_approval.length} · Ready: ${jobs.ready.length} · Approved: ${jobs.approved.length} · Failed: ${jobs.failed.length}`;
+ const all=Object.values(jobs).flat();
+ document.querySelectorAll('#pipeline-view .card[data-state="approved"], #pipeline-view .card[data-state="failed"]').forEach(card=>{
+  const job=all.find(item=>item.channel_id===card.dataset.channel&&item.video_id===card.dataset.videoId);
+  if(!job){card.remove();return}
+  if(job.state==='failed'&&card.dataset.state!=='failed'){
+   card.dataset.state='failed';card.querySelector('.status').textContent='Failed';
+   let error=card.querySelector('.error');if(!error){error=document.createElement('div');error.className='error';card.querySelector('.status').after(error)}error.textContent=job.error;
+   const retry=document.createElement('button');retry.className='primary';retry.textContent='Retry Upload';retry.onclick=()=>approveUpload(job.channel_id,job.video_id);card.querySelector('.actions').prepend(retry);
+  }
+ });
+}
 setInterval(()=>{if(!document.querySelector('#agent-view').classList.contains('hidden'))refreshAgent()},1000);
+setInterval(()=>{refreshPipeline().catch(error=>console.error('Could not refresh pipeline',error))},3000);
 refreshAgent();
 </script>
 </body>

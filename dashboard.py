@@ -202,17 +202,22 @@ def job_folder(channel_id: str, video_id: str) -> Path:
 
 
 @app.post("/api/jobs/{channel_id}/{video_id}/approve")
-def approve_job(channel_id: str, video_id: str):
+def approve_job(channel_id: str, video_id: str, background_tasks: BackgroundTasks):
     folder = job_folder(channel_id, video_id)
     if not (
         folder.exists()
         and (folder / "video.mp4").exists()
         and (folder / "meta.json").exists()
+        and (folder / "thumbnail.jpg").exists()
     ):
         raise HTTPException(status_code=404, detail="Ready video not found")
+    if (folder / "approved.flag").exists() and not (folder / "error.json").exists():
+        raise HTTPException(status_code=409, detail="This upload is already approved")
     (folder / "error.json").unlink(missing_ok=True)
     (folder / "upload_attempted.flag").unlink(missing_ok=True)
     (folder / "approved.flag").touch()
+    from upload_worker import run_approved_upload
+    background_tasks.add_task(run_approved_upload, channel_id, folder)
     return {"ok": True}
 
 

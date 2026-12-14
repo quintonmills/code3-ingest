@@ -138,7 +138,7 @@ Then:
 6. Review the rendered video and metadata in **Pipeline & Queue**.
 7. Choose **Approve for Upload** to mark it for YouTube publication, or **Reject & Delete** to remove it.
 
-Use the channel filter pills to filter cards in either view. The browser worker checks both channel folders every 10 seconds and uploads only folders containing `approved.flag`, using that channel's configured profile. Before retrying a failed upload, check YouTube Studio for a previously published copy; an interrupted upload is not retried automatically.
+Use the channel filter pills to filter cards in either view. Upload approval starts the browser using that channel's configured profile; the worker also checks both channel folders every 10 seconds for approved jobs. Sign in in the browser if prompted. Jobs disappear from the Pipeline view after YouTube confirms publication or confirms the video will be public after processing. Before retrying a failed upload, check YouTube Studio for a previously published copy; an interrupted upload is not retried automatically.
 
 ## Processing Pipeline
 
