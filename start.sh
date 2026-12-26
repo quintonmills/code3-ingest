@@ -11,13 +11,12 @@ fi
 
 mkdir -p logs
 
-if [[ ! -d ".venv" ]]; then
-  python3 -m venv .venv
+if [[ ! -x ".venv/bin/python" || ! -f ".venv/bin/activate" ]]; then
+  echo "Python environment not found. Run ./setup.sh first." >&2
+  exit 1
 fi
 
 source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m playwright install chromium
 
 if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
   if command -v brew >/dev/null 2>&1; then

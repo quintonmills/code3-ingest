@@ -27,7 +27,10 @@ SEEN_PATH = CONFIG_DIR / "seen_video_ids.json"
 BLOCKED_PATH = CONFIG_DIR / "blocked_channels.json"
 ACTIVITY_PATH = CONFIG_DIR / "activity_log.json"
 SEARCH_QUERIES = {"airport": "body cam airport", "traffic": "bodycam traffic"}
-MAX_SCOUT_DURATION_SECONDS = 12 * 60 + 59
+MIN_SCOUT_DURATION_SECONDS = 10 * 60
+MAX_SCOUT_DURATION_SECONDS = 15 * 60
+# YouTube filters: view count, uploaded today, duration 4-20 minutes.
+SCOUT_SEARCH_FILTER = "CAMSBAgCGAM="
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("scout")
@@ -209,7 +212,7 @@ def run_scout_once() -> dict:
         try:
             log("Searching YouTube for candidates.")
             search_url = channels[channel_id]["search_url"].rstrip("/") + "/results?" + urlencode(
-                {"search_query": query, "sp": "CAMSAggC"}
+                {"search_query": query, "sp": SCOUT_SEARCH_FILTER}
             )
             with yt_dlp.YoutubeDL(options) as ydl:
                 result = ydl.extract_info(search_url, download=False)
@@ -249,8 +252,8 @@ def run_scout_once() -> dict:
             if not _valid_duration(duration):
                 log("Candidate skipped: duration is unavailable or invalid.", video_id, channel)
                 continue
-            if duration > MAX_SCOUT_DURATION_SECONDS:
-                log(f"Candidate skipped: duration {duration:g}s exceeds the 12:59 limit.", video_id, channel)
+            if not MIN_SCOUT_DURATION_SECONDS <= duration <= MAX_SCOUT_DURATION_SECONDS:
+                log(f"Candidate skipped: duration {duration:g}s is outside the 10:00-15:00 range.", video_id, channel)
                 continue
             title = str(candidate.get("title") or "").strip()
             description = str(candidate.get("description") or "").strip()

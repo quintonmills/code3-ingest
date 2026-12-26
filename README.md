@@ -50,7 +50,7 @@ including generated text.
 
 ### Scout Scope
 
-Scout uses **`body cam airport`** and **`bodycam traffic`**, with YouTube filters for videos uploaded today, sorted by view count. Source videos must be no longer than **12:59** (779 seconds); live videos and candidates whose duration cannot be verified are skipped. This limit applies to Scout, not manual URL submissions.
+Scout uses **`body cam airport`** and **`bodycam traffic`**, with YouTube filters for videos uploaded today and 4-20 minutes long, sorted by view count. Source videos must be between **10:00 and 15:00**, inclusive; live videos and candidates whose duration cannot be verified are skipped. This limit applies to Scout, not manual URL submissions.
 
 It prioritizes genuine POV bodycam or dashcam footage involving airport law enforcement or roadside traffic stops, respectively. It rejects documentaries, news reports, narrated compilations, CCTV-only footage, reenactments, pranks, travel clips, and unrelated entertainment. Seen IDs and blocked source channels are shared across both searches.
 
@@ -74,24 +74,20 @@ Traffic metadata uses `#bodycam#bodycamfootage#policebodycam#arrest#trafficstop#
 - An OpenAI API key
 - A YouTube account with access to YouTube Studio
 
-The provided `start.sh` script creates a virtual environment, installs Python dependencies, installs Playwright Chromium, and installs FFmpeg with Homebrew when it is missing.
+The provided `setup.sh` script creates a virtual environment, installs Python dependencies, and installs Playwright Chromium. The `start.sh` script installs FFmpeg with Homebrew when it is missing and starts the services.
 
 ## Installation
 
 Clone the repository, enter it, and run:
 
 ```bash
+./setup.sh
 ./start.sh
 ```
 
-The script:
+Setup creates `.venv` if it does not exist, installs packages from `requirements.txt`, and installs Playwright Chromium. Re-run `./setup.sh` when dependencies change or Chromium needs to be installed again.
 
-1. Creates `.venv` if it does not exist.
-2. Installs packages from `requirements.txt`.
-3. Installs Playwright Chromium.
-4. Installs FFmpeg and FFprobe with Homebrew if needed.
-5. Copies `.env.example` to `.env` when `.env` is missing.
-6. Starts the dashboard and upload worker.
+Startup installs FFmpeg and FFprobe with Homebrew if needed, copies `.env.example` to `.env` when `.env` is missing, and starts the dashboard and upload worker.
 
 On first run, open [http://127.0.0.1:8000](http://127.0.0.1:8000).
 
@@ -234,7 +230,8 @@ Processing errors are also stored in `staging/<channel_id>/<video_id>/error.json
 - `intro_builder.py` - cold-open script, voice, and video assembly
 - `quality_gate.py` - watermark and intro/outro quality checks
 - `upload_worker.py` - approved-job polling and YouTube Studio automation
-- `start.sh` - environment setup and local service launcher
+- `setup.sh` - Python environment and Chromium setup
+- `start.sh` - local service launcher
 - `staging/` - per-channel, per-video processing and preview files
 - `profiles/` - separate persistent YouTube browser sessions
 
