@@ -1,0 +1,13 @@
+*
+!Dockerfile
+!requirements.txt
+!dashboard.py
+!channel_registry.py
+!ingest_worker.py
+!intro_builder.py
+!quality_gate.py
+!scout_agent.py
+!upload_worker.py
+!portfolio.py
+!templates/
+!templates/index.html
