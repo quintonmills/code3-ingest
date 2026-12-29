@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field
 from intro_builder import build_intro_video
 from channel_registry import channel_tags, get_channel, initialize_channels
 import quality_gate
+import portfolio
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -336,6 +338,7 @@ def bold_font(size: int) -> ImageFont.FreeTypeFont:
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         "/Library/Fonts/Arial Bold.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     ):
         if Path(path).exists():
             try:
@@ -518,7 +521,6 @@ def _prepare_draft(url: str, channel_id: str = "airport", report: Callable[[str,
         _write_progress(staging, 1, 5, "Inspecting YouTube metadata")
         if report:
             report("inspect", "Loading models and inspecting YouTube metadata.", True)
-        whisper, client = _get_runtime_models()
         with yt_dlp.YoutubeDL({
             "quiet": True, "no_warnings": True, "noplaylist": True,
             "skip_download": True,
@@ -527,6 +529,13 @@ def _prepare_draft(url: str, channel_id: str = "airport", report: Callable[[str,
         probed_id = str(info.get("id") or video_id).strip()
         if probed_id != video_id:
             raise ValueError("YouTube returned a different video ID")
+        if portfolio.enabled():
+            duration = info.get("duration")
+            if (not isinstance(duration, (int, float)) or isinstance(duration, bool)
+                    or not math.isfinite(duration) or not 0 < duration <= portfolio.MAX_DURATION_SECONDS
+                    or info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming")):
+                raise ValueError("The portfolio demo only accepts videos up to 20 minutes with a known duration")
+        whisper, client = _get_runtime_models()
         original_title = str(info.get("title") or "")
         original_description = str(info.get("description") or "")
         upload_date = str(info.get("upload_date") or "")
@@ -536,7 +545,13 @@ def _prepare_draft(url: str, channel_id: str = "airport", report: Callable[[str,
 
         _write_progress(staging, 2, 5, "Downloading raw video")
         raw_video = staging / "raw.mp4"
+        downloaded_streams = {}
         def download_progress(status: dict) -> None:
+            if portfolio.enabled() and status.get("status") in ("downloading", "finished"):
+                name = str(status.get("filename") or status.get("tmpfilename") or "source")
+                downloaded_streams[name] = status.get("downloaded_bytes") or status.get("total_bytes") or 0
+                if sum(downloaded_streams.values()) > portfolio.MAX_SOURCE_BYTES:
+                    raise ValueError("The source exceeds the portfolio demo's 500 MiB limit")
             if not report:
                 return
             if status.get("status") == "downloading":
@@ -553,13 +568,16 @@ def _prepare_draft(url: str, channel_id: str = "airport", report: Callable[[str,
 
         if report:
             report("download", "Starting video download.", True)
-        with yt_dlp.YoutubeDL({
+        download_options = {
             "format": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
             "merge_output_format": "mp4",
             "outtmpl": str(staging / "raw.%(ext)s"),
             "noplaylist": True, "quiet": True, "no_warnings": True,
             "progress_hooks": [download_progress],
-        }) as ydl:
+        }
+        if portfolio.enabled():
+            download_options["max_filesize"] = portfolio.MAX_SOURCE_BYTES
+        with yt_dlp.YoutubeDL(download_options) as ydl:
             ydl.extract_info(url, download=True)
         if not raw_video.exists():
             candidates = [p for p in staging.glob("raw.*") if p.suffix.lower() == ".mp4"]
@@ -567,6 +585,8 @@ def _prepare_draft(url: str, channel_id: str = "airport", report: Callable[[str,
                 candidates[0].rename(raw_video)
         if not raw_video.exists():
             raise RuntimeError("yt-dlp did not create raw.mp4")
+        if portfolio.enabled() and raw_video.stat().st_size > portfolio.MAX_SOURCE_BYTES:
+            raise ValueError("The source exceeds the portfolio demo's 500 MiB limit")
 
         _write_progress(staging, 3, 5, "Extracting inspection screenshots")
         if report:
@@ -610,6 +630,10 @@ def _prepare_draft(url: str, channel_id: str = "airport", report: Callable[[str,
         if report:
             report("draft", "Draft ready for approval.", True)
     except Exception as exc:
+        if portfolio.enabled():
+            for partial in staging.glob("raw.*"):
+                if partial.is_file():
+                    partial.unlink()
         (staging / "progress.json").unlink(missing_ok=True)
         _write_error(staging, exc)
         logger.exception("Failed to prepare draft %s", url)

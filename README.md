@@ -74,6 +74,40 @@ Traffic metadata uses `#bodycam#bodycamfootage#policebodycam#arrest#trafficstop#
 - An OpenAI API key
 - A YouTube account with access to YouTube Studio
 
+## Public portfolio deployment on Render
+
+The included `render.yaml` deploys the existing dashboard and Agent Dashboard as
+one Render Docker web service. It uses a paid Standard instance and a paid 1 GB
+persistent disk; review Render's current prices before deploying. The disk holds
+only the daily usage counter. Jobs, videos, configuration changes, and activity
+are temporary and may disappear on restart or deployment. Jobs older than 24
+hours are removed when another Scout or ingest starts.
+
+1. Push the repository to GitHub without `.env`, browser profiles, staging files,
+   or logs. The Docker build excludes local runtime data.
+2. In Render, create a Blueprint from the repository and review the service and
+   disk charges. Set `OPENAI_API_KEY` in Render when prompted, not in Git.
+3. Deploy and open the service's Render URL. `/healthz` is the health check.
+
+This mode is public and shared: visitors can see and delete one another's jobs.
+It performs real downloads, transcription, OpenAI calls, and rendering, but YouTube
+publishing is disabled. A single task runs at a time; requests while busy are
+rejected. There are at most three Scout/manual-ingest starts and three render
+starts per UTC day. Scout checks up to five candidates per channel. Source
+videos must have a known duration of at most 20 minutes and a source download
+size of at most 500 MiB; Scout retains its existing 10–15 minute filter.
+
+The daily counter survives restarts on the attached disk. These limits are not a
+hard dollar cap: one Scout run can make multiple API calls, and Render, OpenAI,
+and network usage can still incur charges. Configure provider-side spending
+limits and alerts where available. If the quota disk is unavailable, the service
+fails to start rather than bypassing the counter. Do not scale this configuration
+to multiple instances or workers. YouTube may restrict downloads from cloud IPs;
+check the activity feed and service logs if a download fails.
+
+The hosted settings apply only when `PORTFOLIO_MODE=1`. The normal macOS local
+workflow, including YouTube publishing, is unchanged.
+
 The provided `setup.sh` script creates a virtual environment, installs Python dependencies, and installs Playwright Chromium. The `start.sh` script installs FFmpeg with Homebrew when it is missing and starts the services.
 
 ## Installation

@@ -1,16 +1,18 @@
 import json
 import re
 import shutil
+import time
 from pathlib import Path
 
 import channel_registry
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 from ingest_worker import prepare_draft, render_approved_draft
 from channel_registry import get_channel, initialize_channels, load_channels, migrate_legacy_jobs, profile_path
+import portfolio
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -19,6 +21,17 @@ CONFIG_DIR = BASE_DIR / "agent_config"
 
 app = FastAPI(title="YouTube Video Approval")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+
+@app.middleware("http")
+async def limit_public_mutations(request: Request, call_next):
+    if portfolio.enabled() and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        if not portfolio.allow_mutation():
+            return JSONResponse(status_code=429, content={"detail": "Too many requests; try again shortly"})
+        length = request.headers.get("content-length")
+        if length and (not length.isdecimal() or int(length) > 32768):
+            return JSONResponse(status_code=413, content={"detail": "Request is too large"})
+    return await call_next(request)
 
 
 class IngestRequest(BaseModel):
@@ -47,11 +60,55 @@ def run_ingest_safely(url: str, channel_id: str) -> None:
 
 @app.on_event("startup")
 def startup() -> None:
+    if portfolio.enabled():
+        portfolio.initialize_quota()
     initialize_channels()
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
     migrate_legacy_jobs(STAGING_DIR)
     import scout_agent
     scout_agent.initialize_config()
+
+
+@app.get("/healthz")
+def health():
+    return {"ok": True}
+
+
+def schedule_portfolio_work(background_tasks: BackgroundTasks, func, *args, quota_kind: str | None = None) -> None:
+    if not portfolio.acquire_work():
+        raise HTTPException(status_code=429, detail="A task is already running; try again when it finishes")
+    try:
+        if quota_kind and not portfolio.reserve_start(quota_kind):
+            raise HTTPException(status_code=429, detail="The daily portfolio limit has been reached; try again tomorrow (UTC)")
+        if quota_kind == "start":
+            cleanup_expired_jobs()
+        background_tasks.add_task(portfolio.run_work, func, *args)
+    except Exception:
+        portfolio.release_work()
+        raise
+
+
+def cleanup_expired_jobs() -> None:
+    cutoff = time.time() - 24 * 60 * 60
+    for channel_id in ("airport", "traffic"):
+        for folder in (STAGING_DIR / channel_id).glob("*"):
+            if folder.is_dir() and folder.stat().st_mtime < cutoff:
+                shutil.rmtree(folder)
+
+
+def remove_job(folder: Path) -> None:
+    locked = False
+    if portfolio.enabled():
+        locked = portfolio.acquire_work()
+        if not locked:
+            raise HTTPException(status_code=409, detail="Wait for the current task to finish before deleting a job")
+    try:
+        if not folder.exists():
+            raise HTTPException(status_code=404, detail="Job not found")
+        shutil.rmtree(folder)
+    finally:
+        if locked:
+            portfolio.release_work()
 
 
 def youtube_video_id(url: str) -> str | None:
@@ -151,7 +208,8 @@ def index(request: Request):
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"jobs": scan_jobs(), "channels": load_channels(), "profiles": profile_status()},
+        context={"jobs": scan_jobs(), "channels": load_channels(), "profiles": profile_status(),
+                 "portfolio_mode": portfolio.enabled()},
     )
 
 
@@ -163,6 +221,11 @@ def status():
 @app.post("/api/ingest")
 def start_ingest(payload: IngestRequest, background_tasks: BackgroundTasks):
     url = payload.url.strip()
+    if portfolio.enabled():
+        try:
+            url = portfolio.canonical_youtube_url(url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     video_id = youtube_video_id(url)
     if not video_id:
         raise HTTPException(
@@ -186,8 +249,13 @@ def start_ingest(payload: IngestRequest, background_tasks: BackgroundTasks):
                 status_code=409,
                 detail="This YouTube video is already in staging",
             )
+        if portfolio.enabled():
+            raise HTTPException(status_code=409, detail="Delete the existing job before retrying")
         shutil.rmtree(folder)
-    background_tasks.add_task(run_ingest_safely, url, payload.channel_id)
+    if portfolio.enabled():
+        schedule_portfolio_work(background_tasks, run_ingest_safely, url, payload.channel_id, quota_kind="start")
+    else:
+        background_tasks.add_task(run_ingest_safely, url, payload.channel_id)
     return {"ok": True, "video_id": video_id, "channel_id": payload.channel_id}
 
 
@@ -203,6 +271,8 @@ def job_folder(channel_id: str, video_id: str) -> Path:
 
 @app.post("/api/jobs/{channel_id}/{video_id}/approve")
 def approve_job(channel_id: str, video_id: str, background_tasks: BackgroundTasks):
+    if portfolio.enabled():
+        raise HTTPException(status_code=403, detail="YouTube publishing is disabled in the portfolio demo")
     folder = job_folder(channel_id, video_id)
     if not (
         folder.exists()
@@ -224,9 +294,7 @@ def approve_job(channel_id: str, video_id: str, background_tasks: BackgroundTask
 @app.post("/api/jobs/{channel_id}/{video_id}/delete")
 def delete_job(channel_id: str, video_id: str):
     folder = job_folder(channel_id, video_id)
-    if not folder.exists():
-        raise HTTPException(status_code=404, detail="Job not found")
-    shutil.rmtree(folder)
+    remove_job(folder)
     return {"ok": True}
 
 
@@ -249,11 +317,16 @@ def write_json_list(name: str, value: list) -> None:
 @app.post("/api/agents/scout-now")
 def scout_now(background_tasks: BackgroundTasks):
     import scout_agent
-    background_tasks.add_task(scout_agent.run_scout_once)
+    if portfolio.enabled():
+        schedule_portfolio_work(background_tasks, scout_agent.run_scout_once, quota_kind="start")
+    else:
+        background_tasks.add_task(scout_agent.run_scout_once)
     return {"ok": True, "status": "Scout started"}
 
 
 def profile_status() -> dict:
+    if portfolio.enabled():
+        return {channel_id: "Publishing disabled in portfolio demo" for channel_id in ("airport", "traffic")}
     result = {}
     for channel_id in ("airport", "traffic"):
         profile = profile_path(channel_id)
@@ -295,24 +368,23 @@ def render_job(channel_id: str, video_id: str, payload: RenderRequest, backgroun
     folder = job_folder(channel_id, video_id)
     if not (folder / "draft_plan.json").exists():
         raise HTTPException(status_code=404, detail="Awaiting-approval draft not found")
-    background_tasks.add_task(
-        render_approved_draft,
-        channel_id,
-        video_id,
-        payload.title.strip()[:55],
-        payload.description,
-        payload.narration_script,
-        payload.edit_instruction,
-    )
+    if portfolio.enabled() and any(len(value) > 10000 for value in (
+        payload.description, payload.narration_script, payload.edit_instruction
+    )):
+        raise HTTPException(status_code=400, detail="Render text is too long")
+    args = (channel_id, video_id, payload.title.strip()[:55], payload.description,
+            payload.narration_script, payload.edit_instruction)
+    if portfolio.enabled():
+        schedule_portfolio_work(background_tasks, render_approved_draft, *args, quota_kind="render")
+    else:
+        background_tasks.add_task(render_approved_draft, *args)
     return {"ok": True, "status": "Rendering"}
 
 
 @app.post("/api/jobs/{channel_id}/{video_id}/reject")
 def reject_job(channel_id: str, video_id: str):
     folder = job_folder(channel_id, video_id)
-    if not folder.exists():
-        raise HTTPException(status_code=404, detail="Job not found")
-    shutil.rmtree(folder)
+    remove_job(folder)
     return {"ok": True}
 
 
@@ -321,8 +393,12 @@ def block_channel(payload: ChannelRequest):
     channel = payload.channel.strip()
     if not channel:
         raise HTTPException(status_code=400, detail="Channel is required")
+    if portfolio.enabled() and len(channel) > 200:
+        raise HTTPException(status_code=400, detail="Channel name is too long")
     channels = read_json_list("blocked_channels.json")
     if channel not in channels:
+        if portfolio.enabled() and len(channels) >= 100:
+            raise HTTPException(status_code=429, detail="The portfolio block list is full")
         channels.append(channel)
         write_json_list("blocked_channels.json", channels)
     return {"ok": True}

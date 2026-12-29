@@ -13,6 +13,7 @@ from typing import Callable
 from urllib.parse import urlencode
 
 import yt_dlp
+import portfolio
 from dotenv import load_dotenv
 from openai import OpenAI
 from pydantic import BaseModel
@@ -218,6 +219,8 @@ def run_scout_once() -> dict:
                 result = ydl.extract_info(search_url, download=False)
             candidates = [item for item in ((result or {}).get("entries") or []) if item]
             candidates.sort(key=lambda candidate: int(candidate.get("view_count") or 0), reverse=True)
+            if portfolio.enabled():
+                candidates = candidates[:5]
             log(f"Search returned {len(candidates)} candidate(s).")
         except Exception as exc:
             log(f"Scout search failed: {type(exc).__name__}: {exc}")
